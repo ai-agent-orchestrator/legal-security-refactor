@@ -52,8 +52,10 @@ FROM fastapi-build AS fastapi-test
 COPY --from=fastapi_source /tests/ ./tests/
 COPY --from=fastapi_source /packages/intake_guard/ ./packages/intake_guard/
 COPY --from=fastapi_source /scripts/ ./scripts/
+COPY openshell/policy.yaml openshell/test_policy.py /tmp/sandbox-policy/
 RUN UV_PROJECT_ENVIRONMENT=/tmp/test-venv uv sync --locked --no-install-project && \
     uv pip install --python /tmp/test-venv/bin/python ./packages/intake_guard && \
+    /tmp/test-venv/bin/python -m unittest discover -s /tmp/sandbox-policy -p 'test_policy.py' && \
     /tmp/test-venv/bin/python -m pytest -q -p no:cacheprovider -m "not nemo" \
         --ignore=tests/rag --ignore=tests/test_rag_b03_b05.py && \
     touch /tmp/upstream-tests.passed

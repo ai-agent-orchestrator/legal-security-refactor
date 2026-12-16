@@ -16,7 +16,11 @@ jobs:
         run: docker compose --profile image-build build
       - name: Start both services without image ENV help and check the hardening
         run: |
-          docker run -d --name legal --network none --entrypoint /opt/legal/start-app homework-legal-app:submission
+          # The same limits the OpenShell policy sets: no network, read-only files except /tmp,
+          # no extra privileges, and the CPU and memory caps used at sandbox creation.
+          docker run -d --name legal --network none --read-only --tmpfs /tmp:rw,mode=1777,size=512m \
+            --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 2g \
+            --entrypoint /opt/legal/start-app homework-legal-app:submission
           check='import urllib.request as u; [u.urlopen(f"http://127.0.0.1:{p}", timeout=3) for p in ("8080/api/legal/procedures", "8000/health")]'
           for attempt in $(seq 60); do
             docker exec legal /opt/legal/venv/bin/python -c "$check" 2>/dev/null && break
@@ -34,6 +38,36 @@ jobs:
           local = [line.split()[3] for line in listeners.splitlines()]
           assert local and all(addr.startswith(("127.0.0.1:", "[::ffff:127.0.0.1]:")) for addr in local), local
           print("ok", status, local)
+          PY
+      - name: Containment (no outbound network, files read-only except /tmp)
+        run: |
+          docker exec -i legal /opt/legal/venv/bin/python - <<'PY'
+          import os, socket
+          assert os.getuid() == 10001, os.getuid()
+          for path in ("/opt/legal/probe", "/opt/legal/intake/app/probe.py", "/opt/java/probe", "/etc/probe"):
+              try:
+                  open(path, "w").close()
+              except OSError:
+                  continue
+              raise SystemExit(f"writable: {path}")
+          with open("/tmp/probe", "w") as handle:
+              handle.write("ok")
+          for address in (("1.1.1.1", 443), ("8.8.8.8", 53)):
+              probe = socket.socket()
+              probe.settimeout(3)
+              try:
+                  probe.connect(address)
+              except OSError:
+                  continue
+              finally:
+                  probe.close()
+              raise SystemExit(f"outbound connection opened: {address}")
+          try:
+              socket.getaddrinfo("example.com", 443)
+          except OSError:
+              print("containment ok")
+          else:
+              raise SystemExit("DNS lookup worked")
           PY
       - name: Browser path through Spring to FastAPI (login, receipt guidance, block)
         run: |
@@ -63,6 +97,28 @@ jobs:
               {"caseType": "CIVIL", "coreFact": "참고 주소 https://example.com"}, token)
           assert status == 200 and blocked["clientGuideMessage"] == "보안 정책상 처리할 수 없는 요청입니다.", blocked
           print("e2e ok")
+          PY
+      - name: Tenant isolation on the running app (another session gets 404)
+        run: |
+          docker exec -i legal /opt/legal/venv/bin/python - <<'PY'
+          import json, urllib.error, urllib.request
+          def call(method, path, session, body=None):
+              request = urllib.request.Request("http://127.0.0.1:8000" + path, method=method,
+                  data=None if body is None else json.dumps(body).encode(),
+                  headers={"Content-Type": "application/json", "X-Session-ID": session})
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return response.status, json.load(response)
+              except urllib.error.HTTPError as error:
+                  return error.code, None
+          status, created = call("POST", "/api/intakes", "tenant-a",
+              {"clientName": "합성", "caseType": "CIVIL", "coreStatement": "전세금 문의"})
+          assert status == 201, status
+          key = created["intakeId"]
+          assert call("GET", f"/api/intakes/{key}", "tenant-b")[0] == 404
+          assert call("POST", f"/api/intakes/{key}/guidance", "tenant-b")[0] == 404
+          assert call("GET", f"/api/intakes/{key}", "tenant-a")[0] == 200
+          print("tenant isolation ok")
           PY
       - name: Show logs on failure
         if: failure()
