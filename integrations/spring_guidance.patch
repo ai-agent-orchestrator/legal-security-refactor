@@ -1,3 +1,24 @@
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/ClockConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/ClockConfig.java
+new file mode 100644
+index 0000000..d226c16
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/config/ClockConfig.java
+@@ -0,0 +1,15 @@
++package com.ohgiraffers.handlermethod.config;
++
++import java.time.Clock;
++import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
++import org.springframework.context.annotation.Bean;
++import org.springframework.context.annotation.Configuration;
++
++@Configuration
++public class ClockConfig {
++    @Bean
++    @ConditionalOnMissingBean(Clock.class)
++    Clock clock() {
++        return Clock.systemUTC();
++    }
++}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
 index ee4977d..d7c6073 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
@@ -250,10 +271,10 @@ index 627a31a..f41f8e2 100644
          if (isSupportedCaseType(selected) && !"UNKNOWN".equals(selected)) {
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java
 new file mode 100644
-index 0000000..de15745
+index 0000000..6fafbeb
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,70 @@
 +package com.ohgiraffers.handlermethod.member;
 +
 +import jakarta.persistence.Column;
@@ -310,22 +331,101 @@ index 0000000..de15745
 +    public MemberRole getRole() {
 +        return role;
 +    }
++
++    boolean isLoginLockedAt(Instant now) {
++        return lockedUntil != null && lockedUntil.isAfter(now);
++    }
++
++    int loginFailures() {
++        return failedLogins;
++    }
++
++    void setLoginState(int failures, Instant lockedUntil) {
++        this.failedLogins = failures;
++        this.lockedUntil = lockedUntil;
++    }
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LegalMemberRepository.java b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMemberRepository.java
 new file mode 100644
-index 0000000..05c0a68
+index 0000000..5d3ee55
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMemberRepository.java
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,15 @@
 +package com.ohgiraffers.handlermethod.member;
 +
++import jakarta.persistence.LockModeType;
 +import java.util.Optional;
 +import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Lock;
 +
 +public interface LegalMemberRepository extends JpaRepository<LegalMember, Long> {
 +    Optional<LegalMember> findByUsername(String username);
 +
 +    boolean existsByUsername(String username);
++
++    @Lock(LockModeType.PESSIMISTIC_WRITE)
++    Optional<LegalMember> findForUpdateByUsername(String username);
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LoginAttemptService.java b/src/main/java/com/ohgiraffers/handlermethod/member/LoginAttemptService.java
+new file mode 100644
+index 0000000..67b95f6
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/LoginAttemptService.java
+@@ -0,0 +1,55 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import org.springframework.security.authentication.BadCredentialsException;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++@Service
++public class LoginAttemptService {
++    private static final int MAX_FAILURES = 5;
++    private static final Duration LOCK_DURATION = Duration.ofMinutes(15);
++    private final LegalMemberRepository members;
++    private final Clock clock;
++
++    public LoginAttemptService(LegalMemberRepository members, Clock clock) {
++        this.members = members;
++        this.clock = clock;
++    }
++
++    @Transactional(readOnly = true)
++    public boolean isLocked(String username) {
++        return members.findByUsername(username)
++                .map(member -> member.isLoginLockedAt(clock.instant()))
++                .orElse(false);
++    }
++
++    @Transactional
++    public void onFailure(String username) {
++        members.findForUpdateByUsername(username).ifPresent(member -> {
++            Instant now = clock.instant();
++            if (member.isLoginLockedAt(now)) {
++                return;
++            }
++            int failures = member.loginFailures() + 1;
++            if (failures >= MAX_FAILURES) {
++                member.setLoginState(0, now.plus(LOCK_DURATION));
++            } else {
++                member.setLoginState(failures, null);
++            }
++        });
++    }
++
++    @Transactional
++    public void onSuccess(String username) {
++        members.findForUpdateByUsername(username).ifPresent(member -> {
++            // Another request may establish a lock while the password is being verified.
++            if (member.isLoginLockedAt(clock.instant())) {
++                throw new BadCredentialsException("Bad credentials");
++            }
++            member.setLoginState(0, null);
++        });
++    }
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberRole.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberRole.java
 new file mode 100644
@@ -508,6 +608,59 @@ index 0000000..847c4f1
 +    @JsonIgnoreProperties(ignoreUnknown = true)
 +    public record SignupRequest(@NotBlank String username, @NotBlank String password) {}
 +}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java b/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
+index 783e2ce..f2d82da 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
+@@ -1,9 +1,11 @@
+ package com.ohgiraffers.handlermethod.security;
+ 
++import com.ohgiraffers.handlermethod.member.LoginAttemptService;
+ import jakarta.validation.Valid;
+ import jakarta.validation.constraints.NotBlank;
+ import org.springframework.http.ResponseEntity;
+ import org.springframework.security.authentication.AuthenticationManager;
++import org.springframework.security.authentication.BadCredentialsException;
+ import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+ import org.springframework.security.core.Authentication;
+ import org.springframework.web.bind.annotation.PostMapping;
+@@ -17,20 +19,29 @@ public class AuthController {
+ 
+     private final AuthenticationManager authenticationManager;
+     private final JwtTokenProvider tokenProvider;
++    private final LoginAttemptService loginAttempts;
+ 
+-    public AuthController(AuthenticationManager authenticationManager, JwtTokenProvider tokenProvider) {
++    public AuthController(AuthenticationManager authenticationManager, JwtTokenProvider tokenProvider,
++                          LoginAttemptService loginAttempts) {
+         this.authenticationManager = authenticationManager;
+         this.tokenProvider = tokenProvider;
++        this.loginAttempts = loginAttempts;
+     }
+ 
+     @PostMapping("/login")
+     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
+-        Authentication authentication = authenticationManager.authenticate(
+-                UsernamePasswordAuthenticationToken.unauthenticated(
+-                        request.username(),
+-                        request.password()
+-                )
+-        );
++        if (loginAttempts.isLocked(request.username())) {
++            throw new BadCredentialsException("Bad credentials");
++        }
++        Authentication authentication;
++        try {
++            authentication = authenticationManager.authenticate(
++                    UsernamePasswordAuthenticationToken.unauthenticated(request.username(), request.password()));
++        } catch (BadCredentialsException error) {
++            loginAttempts.onFailure(request.username());
++            throw error;
++        }
++        loginAttempts.onSuccess(authentication.getName());
+ 
+         String role = authentication.getAuthorities().stream()
+                 .findFirst()
 diff --git a/src/main/resources/application.properties b/src/main/resources/application.properties
 index 7470e29..54fa56e 100644
 --- a/src/main/resources/application.properties
@@ -656,6 +809,156 @@ index 0000000..32d1c77
 +
 +    private FastApiGuidanceClient client(String baseUrl) {
 +        return new FastApiGuidanceClient(RestClient.builder(), baseUrl, 3000);
++    }
++}
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/LoginLockoutTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/LoginLockoutTest.java
+new file mode 100644
+index 0000000..fcef5ae
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/member/LoginLockoutTest.java
+@@ -0,0 +1,144 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.time.ZoneId;
++import java.time.ZoneOffset;
++import java.util.Map;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.test.context.TestConfiguration;
++import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
++import org.springframework.context.annotation.Bean;
++import org.springframework.context.annotation.Primary;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.ResultActions;
++import tools.jackson.databind.ObjectMapper;
++import tools.jackson.databind.node.ObjectNode;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++@SpringBootTest(properties = "spring.jpa.show-sql=false")
++@AutoConfigureMockMvc
++class LoginLockoutTest {
++    private static final String USERNAME = "lock_test";
++    private static final String PASSWORD = "secure-test-password";
++
++    @Autowired MockMvc mvc;
++    @Autowired ObjectMapper json;
++    @Autowired LegalMemberRepository members;
++    @Autowired MutableClock clock;
++
++    @BeforeEach
++    void reset() {
++        members.deleteAll();
++        clock.now = Instant.parse("2026-12-16T12:00:00Z");
++    }
++
++    @Test
++    void five_failures_lock_correct_password_401() throws Exception {
++        signup();
++        failures(USERNAME, 5);
++        login(USERNAME, PASSWORD).andExpect(status().isUnauthorized());
++    }
++
++    @Test
++    void lock_expires_after_15_minutes() throws Exception {
++        signup();
++        failures(USERNAME, 5);
++        clock.now = clock.now.plus(Duration.ofMinutes(15)).plusSeconds(1);
++        login(USERNAME, PASSWORD).andExpect(status().isOk());
++    }
++
++    @Test
++    void success_resets_counter() throws Exception {
++        signup();
++        failures(USERNAME, 4);
++        login(USERNAME, PASSWORD).andExpect(status().isOk());
++        failures(USERNAME, 4);
++        login(USERNAME, PASSWORD).andExpect(status().isOk());
++    }
++
++    @Test
++    void unknown_username_creates_no_row() throws Exception {
++        failures("unknown_account", 5);
++        assertThat(members.count()).isZero();
++    }
++
++    @Test
++    void locked_response_equals_wrong_password_response() throws Exception {
++        signup();
++        ObjectNode wrong = bodyOf(login(USERNAME, "wrong").andExpect(status().isUnauthorized()));
++        failures(USERNAME, 4);
++        ObjectNode locked = bodyOf(login(USERNAME, PASSWORD).andExpect(status().isUnauthorized()));
++        assertThat(locked).isEqualTo(wrong);
++    }
++
++    @Test
++    void demo_user_never_locked() throws Exception {
++        failures("user", 5);
++        login("user", "user123").andExpect(status().isOk());
++        assertThat(members.count()).isZero();
++    }
++
++    private void signup() throws Exception {
++        request("/api/auth/signup", USERNAME, PASSWORD).andExpect(status().isCreated());
++    }
++
++    private void failures(String username, int count) throws Exception {
++        for (int i = 0; i < count; i++) {
++            login(username, "wrong").andExpect(status().isUnauthorized());
++        }
++    }
++
++    private ResultActions login(String username, String password) throws Exception {
++        return request("/api/auth/login", username, password);
++    }
++
++    private ResultActions request(String path, String username, String password) throws Exception {
++        return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
++                .content(json.writeValueAsBytes(Map.of("username", username, "password", password))));
++    }
++
++    private ObjectNode bodyOf(ResultActions action) throws Exception {
++        var response = action.andReturn().getResponse();
++        ObjectNode body = (ObjectNode) json.readTree(response.getContentAsByteArray());
++        assertThat(body.remove("traceId")).isNotNull();
++        assertThat(body.remove("timestamp")).isNotNull();
++        return body;
++    }
++
++    @TestConfiguration
++    static class TestClock {
++        @Bean
++        @Primary
++        MutableClock mutableClock() {
++            return new MutableClock();
++        }
++    }
++
++    static class MutableClock extends Clock {
++        Instant now = Instant.EPOCH;
++
++        @Override
++        public Instant instant() {
++            return now;
++        }
++
++        @Override
++        public ZoneId getZone() {
++            return ZoneOffset.UTC;
++        }
++
++        @Override
++        public Clock withZone(ZoneId zone) {
++            return Clock.tick(Clock.fixed(now, zone), Duration.ZERO);
++        }
 +    }
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/MemberSignupTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/MemberSignupTest.java
