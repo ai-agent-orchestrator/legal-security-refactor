@@ -71,6 +71,21 @@ class TwoBoxPolicyTests(unittest.TestCase):
         self.assertEqual(sha256(text.encode("utf-8")).hexdigest(), DEFAULT_POLICY_SHA256)
 
 
+class CheckoutFileTests(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def read(self, name):
+        return (self.ROOT / name).read_text(encoding="utf-8")
+
+    def test_verify_script_has_no_policy_set(self):
+        self.assertNotRegex(self.read("openshell/verify.sh"), r"policy\s+(set|update)")
+
+    def test_verify_script_cleans_up_sandbox(self):
+        script = self.read("openshell/verify.sh")
+        self.assertIn("trap cleanup EXIT", script)
+        self.assertIn('openshell sandbox delete "$NAME"', script)
+
+
 class StartAppSourceTests(unittest.TestCase):
     @unittest.skipIf(shutil.which("sh") is None, "needs a POSIX shell")
     def test_start_web_requires_ai_url(self):
@@ -119,6 +134,7 @@ def load_tests(loader, tests, pattern):
     suite.addTests(loader.loadTestsFromTestCase(TwoBoxPolicyTests))
     if Path(__file__).resolve().parent != Path("/tmp/sandbox-policy"):
         suite.addTests(loader.loadTestsFromTestCase(StartAppSourceTests))
+        suite.addTests(loader.loadTestsFromTestCase(CheckoutFileTests))
     return suite
 
 
