@@ -238,6 +238,9 @@
 | 출처 = 인용, 지어낸 인용 차단 | 같은 문서 7-6, 7-7 |
 | 참조 규칙의 보안 계층 이동 | 같은 문서 8장 4번 |
 | 각 layer 그림 | [SECURITY_STUDY_GUIDE.md](SECURITY_STUDY_GUIDE.md) 3장 |
+| 간접 인젝션 격리, 경계 표시, 카나리 (R5의 카나리 부분은 안내 경로에 이미 적용, 출력 전용 규칙 분리는 아직) | [SECURITY_THREE_PROBLEMS_PRESENTATION.md](SECURITY_THREE_PROBLEMS_PRESENTATION.md) 1장 |
+| 읽기 전용·egress 0개를 시험으로 증명 | 같은 문서 2장 |
+| 접수 주인 확인, 사용자별 문서 칸 | 같은 문서 3장 |
 
 ## 7. NemoClaw 추가안: A 최소 코딩 vs B 최소 과부하 상용화
 

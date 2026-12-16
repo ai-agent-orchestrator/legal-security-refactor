@@ -2,6 +2,7 @@
 
 > AI 보안 시니어 아키텍트이자 강사 시점의 공부 노트예요. 이번 Legal Intake 과제에서 실제로 찾은 구멍 하나하나를 "공격자는 어떻게 노리나 → 우리는 어떻게 막았나" 순서로 풀었어요.
 > 자세한 검수 판정과 커밋 기록은 [SECURITY_REVIEW_AND_REFACTOR.md](SECURITY_REVIEW_AND_REFACTOR.md)에 있어요.
+> 발표용으로 정리한 세 문제(간접 프롬프트 인젝션, egress·읽기 전용, 사용자 간 데이터 격리)는 [SECURITY_THREE_PROBLEMS_PRESENTATION.md](SECURITY_THREE_PROBLEMS_PRESENTATION.md)에 있어요.
 
 ## 0. 오늘의 핵심 한 줄
 
