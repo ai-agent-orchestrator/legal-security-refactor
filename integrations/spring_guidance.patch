@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..7d87ffa
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,102 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import org.springframework.beans.factory.annotation.Value;
@@ -38,7 +38,9 @@ index 0000000..7d87ffa
 +            this.restClient = null;
 +            return;
 +        }
++        // HTTP/1.1 only: the JDK client's default h2c upgrade is rejected by uvicorn.
 +        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
++                .version(HttpClient.Version.HTTP_1_1)
 +                .connectTimeout(Duration.ofMillis(timeoutMs)).build());
 +        factory.setReadTimeout(Duration.ofMillis(timeoutMs));
 +        this.restClient = builder.clone().baseUrl(baseUrl).requestFactory(factory).build();
@@ -157,7 +159,7 @@ new file mode 100644
 index 0000000..0548a7e
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,90 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import com.sun.net.httpserver.HttpServer;
@@ -195,7 +197,7 @@ index 0000000..0548a7e
 +        assertThat(answer).contains("계약서를 준비하세요.");
 +        assertThat(calls).hasSize(2);
 +        assertThat(calls.get(0)).contains("POST /api/intakes", "\"caseType\":\"OTHER\"", "보증금 010-1234-****",
-+                "X-Session-ID=" + FastApiGuidanceClient.sessionId("user"));
++                "X-Session-ID=" + FastApiGuidanceClient.sessionId("user"), "Upgrade=null");
 +        assertThat(calls.get(1)).startsWith("POST /api/intakes/7/guidance");
 +    }
 +
@@ -228,7 +230,8 @@ index 0000000..0548a7e
 +            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
 +            String path = exchange.getRequestURI().getPath();
 +            calls.add(exchange.getRequestMethod() + " " + path + " " + body
-+                    + " X-Session-ID=" + exchange.getRequestHeaders().getFirst("X-Session-ID"));
++                    + " X-Session-ID=" + exchange.getRequestHeaders().getFirst("X-Session-ID")
++                    + " Upgrade=" + exchange.getRequestHeaders().getFirst("Upgrade"));
 +            String reply = path.endsWith("/guidance") ? guidanceReply : intakeReply;
 +            byte[] bytes = (reply == null ? "{}" : reply).getBytes(StandardCharsets.UTF_8);
 +            exchange.getResponseHeaders().add("Content-Type", "application/json");

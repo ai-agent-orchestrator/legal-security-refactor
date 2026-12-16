@@ -17,7 +17,11 @@ RUN apt-get update && \
     patch --batch --forward --fuzz=0 -p1 < /tmp/spring_guidance.patch
 # Serve React from the existing Spring origin so the browser and APIs share port 8080.
 COPY --from=react-build /build/react/dist/ ./src/main/resources/static/
-RUN sh ./gradlew --no-daemon build && \
+# Maven Central sometimes answers 429 to shared CI runners, so the build gets up to three tries.
+RUN ok=0; for try in 1 2 3; do \
+        sh ./gradlew --no-daemon build && ok=1 && break; \
+        echo "gradle build failed (try $try), retrying"; sleep 30; \
+    done; test "$ok" = 1 && \
     find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' \
         -exec cp '{}' /build/legal-web.jar \; && \
     test -s /build/legal-web.jar
