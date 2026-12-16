@@ -1,7 +1,7 @@
 name: Verify Legal Intake build
 on:
   push:
-    branches: [codex/verify-agentic-rag, claude/project-thread-jea7up]
+    branches: [codex/agentic-rag, codex/verify-agentic-rag, claude/project-thread-jea7up]
 permissions:
   contents: read
 jobs:
