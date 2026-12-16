@@ -81,13 +81,12 @@ export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUAR
 cd /opt/legal/intake
 /opt/legal/venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
 intake=$!
-# The upstream demo has fixed accounts. Turn off the fixed admin (it can read every user's analyses) and use a
-# fresh signing key for each run.
+# Disable the upstream demo accounts and use a fresh signing key for each run.
 # Spring's own AI paths (direct LLM, NeMo client) point at a closed port, so the only AI route is
 # the loopback call to FastAPI from the receipt page.
 JWT_SECRET="$(head -c 32 /dev/urandom | base64)" /opt/java/openjdk/bin/java \
     -Djava.io.tmpdir=/tmp -Dserver.address=127.0.0.1 -Dserver.port=8080 \
-    -Dlegal.demo.admin-enabled=false \
+    -Dlegal.demo.admin-enabled=false -Dlegal.demo.accounts-enabled=false \
     -Dspring.h2.console.enabled=false -Dspring.jpa.show-sql=false \
     -Dmanagement.endpoints.web.exposure.include=health \
     -Dmanagement.endpoint.health.show-details=never -Dsearch.enabled=false \

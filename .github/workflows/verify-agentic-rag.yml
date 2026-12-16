@@ -71,8 +71,8 @@ jobs:
           PY
       - name: Browser path through Spring to FastAPI (login, receipt guidance, block)
         run: |
-          docker exec -i legal /opt/legal/venv/bin/python - <<'PY'
-          import json, urllib.error, urllib.request
+          docker exec -i -e CI_SIGNUP_PASSWORD="$(openssl rand -hex 8)" legal /opt/legal/venv/bin/python - <<'PY'
+          import json, os, urllib.error, urllib.request
           base = "http://127.0.0.1:8080"
           def call(path, body=None, token=None):
               request = urllib.request.Request(base + path, method="POST",
@@ -86,9 +86,13 @@ jobs:
                   return error.code, None
           status, _ = call("/api/legal-intake/minimal", {"coreFact": "보증금 문의"})
           assert status == 401, status
-          status, _ = call("/api/auth/login", {"username": "admin", "password": "admin123"})
-          assert status == 401, f"fixed admin account still signs in: {status}"
-          status, login = call("/api/auth/login", {"username": "user", "password": "user123"})
+          for username, password in (("admin", "admin123"), ("user", "user123"), ("lawyer", "lawyer123")):
+              status, _ = call("/api/auth/login", {"username": username, "password": password})
+              assert status == 401, f"demo {username} account still signs in: {status}"
+          credentials = {"username": "ci_user", "password": os.environ["CI_SIGNUP_PASSWORD"]}
+          status, _ = call("/api/auth/signup", credentials)
+          assert status == 201, status
+          status, login = call("/api/auth/login", credentials)
           assert status == 200, status
           token = login["accessToken"]
           status, guided = call("/api/legal-intake/minimal",

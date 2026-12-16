@@ -20,7 +20,7 @@ index 0000000..d226c16
 +    }
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
-index ee4977d..d7c6073 100644
+index ee4977d..a86b02c 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
 +++ b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
 @@ -1,10 +1,13 @@
@@ -69,7 +69,7 @@ index ee4977d..d7c6073 100644
                          .anyRequest().permitAll())
                  .csrf(csrf -> csrf.disable())
                  .headers(headers -> headers.frameOptions(frameOptions -> frameOptions.sameOrigin()))
-@@ -142,21 +144,14 @@ public class SecurityConfig {
+@@ -142,21 +144,15 @@ public class SecurityConfig {
                  .build();
      }
  
@@ -93,8 +93,9 @@ index ee4977d..d7c6073 100644
 -        UserDetails user2 = User.withUsername("user2").password(passwordEncoder.encode("user2123")).roles("USER").build();
 -        return new InMemoryUserDetailsManager(admin, user, lawyer, lawyer2, user2);
 +    UserDetailsService users(LegalMemberRepository members, PasswordEncoder passwordEncoder,
-+                             @Value("${legal.demo.admin-enabled:true}") boolean adminEnabled) {
-+        return new MemberUserDetailsService(members, passwordEncoder, adminEnabled);
++                             @Value("${legal.demo.admin-enabled:true}") boolean adminEnabled,
++                             @Value("${legal.demo.accounts-enabled:true}") boolean accountsEnabled) {
++        return new MemberUserDetailsService(members, passwordEncoder, adminEnabled, accountsEnabled);
      }
  
      @Bean
@@ -269,6 +270,60 @@ index 627a31a..f41f8e2 100644
      private String normalizeCaseType(String selectedCaseType, String coreFact) {
          String selected = normalize(selectedCaseType);
          if (isSupportedCaseType(selected) && !"UNKNOWN".equals(selected)) {
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrap.java b/src/main/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrap.java
+new file mode 100644
+index 0000000..c7f681a
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrap.java
+@@ -0,0 +1,48 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.nio.charset.StandardCharsets;
++import java.time.Clock;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.boot.ApplicationArguments;
++import org.springframework.boot.ApplicationRunner;
++import org.springframework.security.crypto.password.PasswordEncoder;
++import org.springframework.stereotype.Component;
++import org.springframework.transaction.annotation.Transactional;
++
++@Component
++public class LawyerAccountBootstrap implements ApplicationRunner {
++    private static final Logger log = LoggerFactory.getLogger(LawyerAccountBootstrap.class);
++    private final LegalMemberRepository members;
++    private final PasswordEncoder encoder;
++    private final Clock clock;
++    private final String username;
++    private final String password;
++
++    public LawyerAccountBootstrap(LegalMemberRepository members, PasswordEncoder encoder, Clock clock,
++                                  @Value("${legal.lawyer.username:lawyer}") String username,
++                                  @Value("${legal.lawyer.password:}") String password) {
++        this.members = members;
++        this.encoder = encoder;
++        this.clock = clock;
++        this.username = username;
++        this.password = password;
++    }
++
++    @Override
++    @Transactional
++    public void run(ApplicationArguments args) {
++        if (password.isBlank()) {
++            log.info("lawyer account not created");
++            return;
++        }
++        if (password.codePointCount(0, password.length()) < 12
++                || password.getBytes(StandardCharsets.UTF_8).length > 72) {
++            throw new IllegalStateException("Lawyer password does not meet length requirements");
++        }
++        if (!members.existsByUsername(username)) {
++            members.save(new LegalMember(username, encoder.encode(password), MemberRole.LAWYER, clock.instant()));
++        }
++    }
++}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java
 new file mode 100644
 index 0000000..6fafbeb
@@ -521,10 +576,10 @@ index 0000000..e801da6
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java
 new file mode 100644
-index 0000000..e5414ae
+index 0000000..ea5acf5
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,41 @@
 +package com.ohgiraffers.handlermethod.member;
 +
 +import org.springframework.security.core.userdetails.User;
@@ -537,15 +592,18 @@ index 0000000..e5414ae
 +    private final LegalMemberRepository members;
 +    private final InMemoryUserDetailsManager demoUsers;
 +
-+    public MemberUserDetailsService(LegalMemberRepository members, PasswordEncoder encoder, boolean adminEnabled) {
++    public MemberUserDetailsService(LegalMemberRepository members, PasswordEncoder encoder,
++                                    boolean adminEnabled, boolean accountsEnabled) {
 +        this.members = members;
-+        demoUsers = new InMemoryUserDetailsManager(
-+                demoUser(encoder, "user", "user123", "USER"),
-+                demoUser(encoder, "lawyer", "lawyer123", "LAWYER"),
-+                demoUser(encoder, "lawyer2", "lawyer2123", "LAWYER"),
-+                demoUser(encoder, "user2", "user2123", "USER"));
-+        if (adminEnabled) {
-+            demoUsers.createUser(demoUser(encoder, "admin", "admin123", "ADMIN"));
++        demoUsers = new InMemoryUserDetailsManager();
++        if (accountsEnabled) {
++            demoUsers.createUser(demoUser(encoder, "user", "user123", "USER"));
++            demoUsers.createUser(demoUser(encoder, "lawyer", "lawyer123", "LAWYER"));
++            demoUsers.createUser(demoUser(encoder, "lawyer2", "lawyer2123", "LAWYER"));
++            demoUsers.createUser(demoUser(encoder, "user2", "user2123", "USER"));
++            if (adminEnabled) {
++                demoUsers.createUser(demoUser(encoder, "admin", "admin123", "ADMIN"));
++            }
 +        }
 +    }
 +
@@ -662,10 +720,14 @@ index 783e2ce..f2d82da 100644
          String role = authentication.getAuthorities().stream()
                  .findFirst()
 diff --git a/src/main/resources/application.properties b/src/main/resources/application.properties
-index 7470e29..54fa56e 100644
+index 7470e29..0dd3dad 100644
 --- a/src/main/resources/application.properties
 +++ b/src/main/resources/application.properties
-@@ -9,8 +9,6 @@ spring.jpa.hibernate.ddl-auto=create-drop
+@@ -6,11 +6,10 @@ spring.datasource.driver-class-name=org.h2.Driver
+ spring.datasource.username=sa
+ spring.datasource.password=
+ spring.jpa.hibernate.ddl-auto=create-drop
++legal.demo.accounts-enabled=true
  spring.jpa.show-sql=true
  spring.jpa.properties.hibernate.format_sql=true
  spring.jpa.properties.hibernate.session_factory.statement_inspector=com.ohgiraffers.handlermethod.support.SqlStatementInspector
@@ -809,6 +871,115 @@ index 0000000..32d1c77
 +
 +    private FastApiGuidanceClient client(String baseUrl) {
 +        return new FastApiGuidanceClient(RestClient.builder(), baseUrl, 3000);
++    }
++}
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/DemoAccountsSwitchTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/DemoAccountsSwitchTest.java
+new file mode 100644
+index 0000000..1d32e6d
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/member/DemoAccountsSwitchTest.java
+@@ -0,0 +1,44 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.util.Map;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.ResultActions;
++import tools.jackson.databind.ObjectMapper;
++
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++@SpringBootTest(properties = {"legal.demo.accounts-enabled=false", "spring.jpa.show-sql=false",
++        "spring.datasource.url=jdbc:h2:mem:demo_accounts_test"})
++@AutoConfigureMockMvc
++class DemoAccountsSwitchTest {
++    @Autowired MockMvc mvc;
++    @Autowired ObjectMapper json;
++
++    @Test
++    void accounts_disabled_all_five_demo_logins_401() throws Exception {
++        Map<String, String> demos = Map.of("admin", "admin123", "user", "user123",
++                "user2", "user2123", "lawyer", "lawyer123", "lawyer2", "lawyer2123");
++        for (var demo : demos.entrySet()) {
++            request("/api/auth/login", demo.getKey(), demo.getValue()).andExpect(status().isUnauthorized());
++        }
++    }
++
++    @Test
++    void accounts_disabled_signup_and_login_work() throws Exception {
++        request("/api/auth/signup", "switch_user", "test-password-1").andExpect(status().isCreated());
++        request("/api/auth/login", "switch_user", "test-password-1").andExpect(status().isOk())
++                .andExpect(jsonPath("$.role").value("ROLE_USER"));
++    }
++
++    private ResultActions request(String path, String username, String password) throws Exception {
++        return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
++                .content(json.writeValueAsBytes(Map.of("username", username, "password", password))));
++    }
++}
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrapTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrapTest.java
+new file mode 100644
+index 0000000..f7f665e
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrapTest.java
+@@ -0,0 +1,53 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.time.Clock;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.DefaultApplicationArguments;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.security.crypto.password.PasswordEncoder;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++@SpringBootTest(properties = {"legal.lawyer.password=lawyer-test-password", "legal.demo.accounts-enabled=false",
++        "spring.jpa.show-sql=false", "spring.datasource.url=jdbc:h2:mem:lawyer_bootstrap_test"})
++class LawyerAccountBootstrapTest {
++    @Autowired LegalMemberRepository members;
++    @Autowired MemberService signup;
++    @Autowired PasswordEncoder encoder;
++    @Autowired Clock clock;
++
++    @Test
++    void password_set_creates_lawyer_role() {
++        LegalMember lawyer = members.findByUsername("lawyer").orElseThrow();
++        assertThat(lawyer.getRole()).isEqualTo(MemberRole.LAWYER);
++        assertThat(encoder.matches("lawyer-test-password", lawyer.getPasswordHash())).isTrue();
++    }
++
++    @Test
++    void password_empty_creates_nothing() {
++        bootstrap("no_lawyer", "").run(new DefaultApplicationArguments());
++        assertThat(members.existsByUsername("no_lawyer")).isFalse();
++    }
++
++    @Test
++    void password_11_chars_fails_startup() {
++        assertThatThrownBy(() -> bootstrap("short_lawyer", "a".repeat(11))
++                .run(new DefaultApplicationArguments())).isInstanceOf(IllegalStateException.class);
++        assertThat(members.existsByUsername("short_lawyer")).isFalse();
++    }
++
++    @Test
++    void existing_member_not_overwritten() {
++        signup.signup("existing_user", "test-password-1");
++        bootstrap("existing_user", "lawyer-test-password").run(new DefaultApplicationArguments());
++        LegalMember member = members.findByUsername("existing_user").orElseThrow();
++        assertThat(member.getRole()).isEqualTo(MemberRole.USER);
++        assertThat(encoder.matches("test-password-1", member.getPasswordHash())).isTrue();
++    }
++
++    private LawyerAccountBootstrap bootstrap(String username, String password) {
++        return new LawyerAccountBootstrap(members, encoder, clock, username, password);
 +    }
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/LoginLockoutTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/LoginLockoutTest.java
