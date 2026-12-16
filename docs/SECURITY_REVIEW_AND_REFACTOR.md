@@ -20,6 +20,7 @@
 | 원래 FastAPI 시험 | 1건 회귀(`test_mvp`)가 가려져 있었음 | 216개 통과, 새 시험 7개 통과, CI에서 매번 실행 |
 | Spring↔FastAPI 연결 | 없음 | 접수 결과 화면이 같은 박스 안 FastAPI를 loopback으로 호출 |
 | OpenShell 박스 | 2개 (서로 못 부름), 8000 포트가 호스트로 열림 | 1개, 8080만 열림, provider 자동 연결 끔, CPU 2·메모리 2Gi 상한 |
+| 고정 admin 계정 (security-audit F1) | admin/admin123으로 모든 사용자 분석 기록 조회 가능 | 박스 실행에서는 admin이 아예 없음, admin/admin123은 401 (13장, `f8e83b5`) |
 
 미검증 3개(송신 통제 실측, Landlock 격리 실측, 실제 모델)는 OpenShell 게이트웨이와 Landlock 커널, 그리고 비용 승인이 필요해서 이 환경에서는 돌릴 수 없어요. 8장에 확인 방법을 적어 두었어요.
 
@@ -63,7 +64,7 @@
 
 | layer | 장점 | 단점 (고치기 전) | 고친 뒤 |
 |---|---|---|---|
-| 1. 권한·데이터 경계 | Spring 기본 거부, JWT 키를 실행마다 새로 만듦 | FastAPI 인증 없음, 데모 계정 고정, 설계 #9 PDP/PEP 미적용 | FastAPI는 박스 안 loopback에서만 접근. 세션 ID를 Spring 사용자 이름에서 만들어 사용자마다 고정. 데모 계정과 PDP/PEP는 뺌 (7장) |
+| 1. 권한·데이터 경계 | Spring 기본 거부, JWT 키를 실행마다 새로 만듦 | FastAPI 인증 없음, 데모 계정 고정, 설계 #9 PDP/PEP 미적용 | FastAPI는 박스 안 loopback에서만 접근. 세션 ID를 Spring 사용자 이름에서 만들어 사용자마다 고정. 고정 admin은 박스 실행에서 끔 (13장). 일반 데모 계정과 PDP/PEP는 뺌 (9장) |
 | 2. 문맥·세션 위험 | 임계 3, 다이제스트로 묶음 | `X-Session-ID`를 클라이언트가 바꾸면 위험 점수가 초기화됨. 메모리라 재시작 시 사라짐 | 세션 ID는 이제 Spring이 정함 (브라우저가 못 바꿈). 메모리 저장은 이번 실습 범위라 유지 |
 | 3. 입력 방어 | 표준 라이브러리 규칙, PII 마스킹, 검색 문단도 다시 검사 | IP 정규식 오탐("1.0.0.1"), 규칙 위치가 서비스 계층 | 규칙을 보안 계층으로 이동. Spring도 마스킹한 문장만 FastAPI로 보냄 (이중 마스킹). 오탐은 그대로 둠 (7장) |
 | 4. 자원 통제 | 동시 2·대기 4, 예산 예약 후 정산 | 박스 CPU·메모리 상한 없음, Spring 비용 통제와 이중 | `--cpu 2 --memory 2Gi`. Spring AI 경로를 꺼서 비용 통제도 FastAPI 하나 |
@@ -87,6 +88,7 @@
 | 입력·출력 검사, PII 마스킹 | 앱 (FastAPI) | 법률 문맥과 개인정보 규칙은 도메인 지식 |
 | 세션 위험, 예산 | 앱 (FastAPI) | 요청 단위 판단 |
 | URL·IP 참조 차단 | 앱 + NemoClaw 이중 | 네트워크가 막혀도 답변에 외부 링크를 싣는 건 막아야 함 |
+| 도구 단계 개인정보 공개·도구 권한 (NemoClaw에 도구가 생길 때) | 앱 (Spring 역할로 도구별 허용, 도구 인자에는 가린 값만) | 박스는 "어디로 나가나"만 알고 "누가 어떤 도구를 써도 되나"는 모름. spring-ai-privacy-guardrails의 도구 권한·공개 방식이 참고 모양 (md ⑤ 1장) |
 
 ### 5-2. 리팩터링 순서 (추천안 그대로 진행)
 
@@ -190,6 +192,8 @@ provider가 붙으면 OpenShell이 그 provider의 송신 규칙을 정책에 �
 | 19 | 모델 경로·가격 env | 미검증 | 뺌 | 비용. 경로 설계만 남김 | 없음 | 없음 |
 | 20 | 정규식 오탐 | 주의 | 뺌 | 법률 상담 문장에 IP 모양 숫자가 나올 일이 드묾. 놓치는 것보다 막는 쪽이 안전 | 없음 | 없음 |
 | 21 | 이미지 빌드 | 미검증 | 통과 | GitHub Actions에서 빌드와 E2E (Maven 429는 재실행으로 해결) | `.github/workflows/verify-agentic-rag.yml` | `fa78e83`, `a4ef038` |
+| 22 | 고정 admin 계정 (security-audit F1) | 확인 대기 | 통과 | 설정 스위치 `legal.demo.admin-enabled`, 박스 실행은 `false`, 시험 2개 + CI E2E 401 확인 (13장) | `spring_guidance.patch`, `Dockerfile`, 워크플로 | `f8e83b5` |
+| 23 | H2 콘솔 설정 잔재 (security-audit R1) | 기각 (콘솔 클래스 없음) | 정리 | `/h2-console/**` permitAll 줄과 콘솔 설정 2줄 삭제. 기각된 지적이라도 남겨 두면 나중에 콘솔 의존성이 들어올 때 바로 열림 | `spring_guidance.patch` | `f8e83b5` |
 
 ### 8-1. 고친 파일 목록
 
@@ -224,7 +228,8 @@ provider가 붙으면 OpenShell이 그 provider의 송신 규칙을 정책에 �
 | 실제 모델 연결 | 비용. 이 환경에서 증거를 만들 수 없음 | `OPENAI_BASE_URL=https://inference.local/v1`, 키는 OpenShell provider가 보관, provider는 그 경로만 허용하도록 `policy add --dry-run`으로 확인 |
 | RuleLabeler 코드 직접 import | 저장소 간 결합, 패치 크기 | 패키지로 배포되면 버전 고정해 의존 |
 | IP 정규식 오탐 수정 | 놓치는 것보다 막는 편이 안전 | 실제 오탐 사례가 쌓이면 허용 목록 |
-| 데모 계정 교체 | 원본 데모 그대로, 127.0.0.1 포워딩, 합성 데이터뿐 | 실제 사용자 데이터가 들어오기 전 필수 |
+| 일반 데모 계정(user, lawyer 등) 교체 | 자기 기록만 보는 계정이고, 127.0.0.1 포워딩, 합성 데이터뿐. CI 로그인 시험이 user 계정을 씀. 모든 사용자를 보는 admin은 뺀 게 아니라 고쳤어요 (13장) | 실제 사용자 데이터가 들어오기 전 필수 (회원 DB와 비밀번호 정책) |
+| 베이스 이미지 digest 고정 | 지적이 아니라 하드닝. 고정하면 보안 패치가 자동으로 안 들어와서 누군가 주기적으로 올려 줘야 함. 실습 저장소에서는 태그 고정(`3.14-slim-bookworm` 등)으로 충분 | 출시 전에 digest 고정 + 자동 갱신 봇 |
 | FastAPI 자체 인증 | 도달 경로를 없애서 같은 효과 | 박스를 다시 나누면 필수 |
 | 메모리 저장소 영속화 | 이번 실습 범위 | DB나 볼륨 |
 | `app/rag` 중복 정리 | 원본의 별도 실험, 우리 경로와 무관 | 원본 저장소에서 정리 |
@@ -234,15 +239,17 @@ provider가 붙으면 OpenShell이 그 provider의 송신 규칙을 정책에 �
 
 ## 10. 아직 미검증인 것과 확인 방법
 
-| 항목 | 필요한 환경 | 확인 명령 | 기대 결과 |
-|---|---|---|---|
-| 송신 통제 실측 | OpenShell 게이트웨이 v0.1.12 | `openshell policy get --base homework-legal > base.yaml && openshell policy get --full homework-legal > full.yaml && diff base.yaml full.yaml` | 차이 없음 |
-| FastAPI 비노출 실측 | 같은 환경 | `curl -fsS http://127.0.0.1:8000/health` (호스트에서) | 연결 거부 |
-| 파일·프로세스 격리 | Landlock ABI 3 이상 커널 | 박스 안에서 `/opt/legal`에 파일 쓰기 시도 | 거부 |
-| 브라우저 E2E (OpenShell 경유) | 같은 환경 + 브라우저 | 로그인 → 접수 → 안내 문구에 "(가짜 AI 안내)" | 표시됨, 전화번호는 마스킹 |
-| 실제 모델 | 비용 승인 | 9장 첫 줄 | 승인 뒤 진행 |
+판정 용어는 security-audit-skill 것을 써요. **막힘**은 확인할 환경이 없어서 판정을 못 한 것, **확인 대기**는 코드로는 문제로 보이지만 실행으로 아직 증명하지 못한 것이에요. 확인 대기에는 심각도를 붙이지 않아요.
 
-컨테이너 안 E2E(로그인 없이 401, 로그인 후 안내, 위험 입력 차단, 전화번호 마스킹)는 CI에서 매번 확인해요.
+| 항목 | 판정 | 필요한 환경 | 확인 명령 | 기대 결과 |
+|---|---|---|---|---|
+| 송신 통제 실측 | 막힘 | OpenShell 게이트웨이 v0.1.12 | `openshell policy get --base homework-legal > base.yaml && openshell policy get --full homework-legal > full.yaml && diff base.yaml full.yaml` | 차이 없음 |
+| FastAPI 비노출 실측 | 막힘 | 같은 환경 | `curl -fsS http://127.0.0.1:8000/health` (호스트에서) | 연결 거부 |
+| 파일·프로세스 격리 | 막힘 | Landlock ABI 3 이상 커널 | 박스 안에서 `/opt/legal`에 파일 쓰기 시도 | 거부 |
+| 브라우저 E2E (OpenShell 경유) | 막힘 | 같은 환경 + 브라우저 | 로그인 → 접수 → 안내 문구에 "(가짜 AI 안내)" | 표시됨, 전화번호는 마스킹 |
+| 실제 모델 | 막힘 | 비용 승인 | 9장 첫 줄 | 승인 뒤 진행 |
+
+컨테이너 안 E2E(로그인 없이 401, admin/admin123 401, 로그인 후 안내, 위험 입력 차단, 전화번호 마스킹)는 CI에서 매번 확인해요. 고정 admin 계정(F1)은 확인 대기였는데 13장에서 고쳐서 이 표에서 빠졌어요.
 
 ## 11. 시험 결과
 
@@ -256,6 +263,9 @@ provider가 붙으면 OpenShell이 그 provider의 송신 규칙을 정책에 �
 | 세 문제 시험 (간접 인젝션, 사용자 격리) | 새 시험 10개, 전체 17 통과 | 로컬, CI `fastapi-build` (`8dc089e`) |
 | 샌드박스 정책 시험 | 4 통과 | CI `fastapi-test` |
 | 탈출 시도·사용자 격리 실행 점검 | 쓰기 4곳·외부 연결 2곳·DNS 실패, 다른 세션 404 | CI 실행 49719368364 |
+| 고정 admin 계정 회귀 (`DemoAdminAccountTest`) | 2 통과: 스위치를 끄면 admin/admin123 401, user/user123 200 | 로컬 Gradle, CI `gradlew build` |
+| Spring 전체 시험 (패치 적용 뒤) | 282 통과, 실패 0 | 로컬 Gradle (`f8e83b5` 패치 기준) |
+| 박스 실행에서 admin 로그인 | 401 | CI E2E 단계 |
 
 ## 12. 병합 기록 (2026-12-16)
 
@@ -286,3 +296,46 @@ Cathy가 추천안대로 병합하라고 해서 아래처럼 했어요.
 **병합 뒤 CI (2026-12-16):** `codex/agentic-rag`의 첫 실행(49720389083)은 빌드 단계에서 실패했어요. 원인은 코드가 아니라 Maven Central이 같은 시간에 너무 많은 요청을 받아 `429 Too Many Requests`로 돌려보낸 것이에요 (빌드 안의 재시도 3번이 모두 같은 응답). 같은 커밋 `40db126`은 작업 브랜치에서 이미 녹색이었어요. 그래서 코드는 고치지 않고 실패한 작업만 다시 돌렸어요.
 
 **저장소 이름 변경:** Cathy가 저장소 이름을 `legal-security-refactor`로 바꿨어요. 목적도 과제 제출보다 보안 리팩터링 실습이 중심이라서, 네 문서의 제목과 목적 문구를 그 기준으로 다듬었어요.
+
+## 13. 고정 admin 계정 수정 (2026-12-16, `f8e83b5`)
+
+security-audit-skill로 평가했더니 F1이 나왔고, Cathy가 "수정 진행"을 골라서 고쳤어요.
+
+**문제**
+
+| 항목 | 내용 |
+|---|---|
+| 무엇이 | 원본 Spring의 `SecurityConfig`가 admin/admin123을 코드에 고정해서 만들어요. 실행 설정(profile)과 상관없이 항상 생겨요 |
+| 왜 위험한가 | ADMIN 역할은 `/api/legal/intake/history`, `/summary`로 **모든 사용자의 분석 기록**을 볼 수 있어요. 비밀번호가 공개 저장소에 있으니, 8080에 닿는 사람은 누구나 사용자 격리를 건너뛸 수 있어요 |
+| 이전 판단 | 9장에서 "데모 계정 교체"를 통째로 뺐었어요. 일반 계정은 자기 기록만 보니 괜찮지만, admin은 격리 자체를 무너뜨리니 뺄 대상이 아니었어요. 판단을 바꿨어요 |
+
+**어떻게 고쳤나**
+
+| 파일 | 바꾼 것 |
+|---|---|
+| `integrations/spring_guidance.patch` → `SecurityConfig.java` | 설정 스위치 `legal.demo.admin-enabled`(기본 `true`)를 받아서, `false`면 admin 사용자를 아예 만들지 않음 |
+| `integrations/spring_guidance.patch` → `DemoAdminAccountTest.java` (새 파일) | 스위치를 끄고 admin/admin123 → 401, user/user123 → 200 확인 |
+| `integrations/spring_guidance.patch` → `SecurityConfig.java`, `application.properties` | 쓰지 않는 `/h2-console/**` permitAll 줄과 콘솔 설정 2줄 삭제 (R1 정리) |
+| `Dockerfile` → `start-app` | `-Dlegal.demo.admin-enabled=false` 추가. 다른 하드닝 값처럼 ENV가 아니라 시작 인자로 고정 |
+| `.github/workflows/verify-agentic-rag.yml` | 실행 중인 박스에 admin/admin123 로그인 → 401인지 확인하는 줄 추가 |
+
+**왜 이 방법인가**
+
+| 후보 | 판단 | 이유 |
+|---|---|---|
+| 설정 스위치로 박스에서 끄기 | **채택** | 비밀이 아예 없음(만들지 않으니 맞출 비밀번호도 없음). 원본 시험 3개가 admin123을 쓰는데 기본값을 그대로 두니 원본 코드를 건드리지 않음. 패치 15줄 |
+| `@Profile("demo")`로 계정 묶음 전체를 숨기기 | 안 함 | user 계정까지 사라져서 CI 로그인 시험과 화면 데모가 깨짐. 원본 시험에 profile을 다 붙여야 해서 패치가 커짐 |
+| 실행마다 무작위 admin 비밀번호 | 안 함 | 비밀번호가 로그나 환경에 남을 수 있고, 박스에서 admin을 쓸 일이 없으니 만들 이유가 없음 |
+| 기본값을 `false`로 | 안 함 | 더 안전한 기본값이지만 원본 시험 3개를 고쳐야 함. 우리가 배포하는 건 박스뿐이고 박스는 `false`로 고정했으니 효과는 같음. 원본 저장소를 정리할 때 기본값을 뒤집는 걸 추천 |
+
+**증거**
+
+| 확인 | 결과 |
+|---|---|
+| 새 패치가 원본 `6c0be1a`에 `--fuzz=0`로 붙는가 | 붙음, 결과 트리가 작업본과 같음 |
+| Spring 전체 시험 | 282 통과, 실패 0 (로컬 Gradle) |
+| 새 회귀 시험 | 2 통과 |
+| 박스 실행 E2E | CI에서 admin/admin123 401 확인 |
+
+**남은 것**: 일반 데모 계정(user, lawyer 등)은 9장대로 실제 사용자 데이터가 들어오기 전에 회원 DB로 바꿔야 해요. security-audit 평가 원본과 판정 근거는 `SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md` 2장에 있어요.
+
