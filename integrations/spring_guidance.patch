@@ -1,6 +1,47 @@
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
+index ee4977d..1bc8d3b 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
+@@ -130,7 +130,6 @@ public class SecurityConfig {
+                         .requestMatchers(AUTHENTICATED_APIS).authenticated()
+                         // Default deny: a new /api endpoint stays closed until it is listed above.
+                         .requestMatchers("/api/**").denyAll()
+-                        .requestMatchers("/h2-console/**").permitAll()
+                         .anyRequest().permitAll())
+                 .csrf(csrf -> csrf.disable())
+                 .headers(headers -> headers.frameOptions(frameOptions -> frameOptions.sameOrigin()))
+@@ -142,8 +141,14 @@ public class SecurityConfig {
+                 .build();
+     }
+ 
++    /*
++     * The fixed admin account can read every user's analyses (ADMIN_GET_APIS). It exists for the upstream demo and
++     * its tests only: a deployed run sets legal.demo.admin-enabled=false, so admin/admin123 cannot sign in there.
++     */
+     @Bean
+-    InMemoryUserDetailsManager users(org.springframework.security.crypto.password.PasswordEncoder passwordEncoder) {
++    InMemoryUserDetailsManager users(org.springframework.security.crypto.password.PasswordEncoder passwordEncoder,
++                                     @org.springframework.beans.factory.annotation.Value("${legal.demo.admin-enabled:true}")
++                                     boolean adminEnabled) {
+         UserDetails admin = User.withUsername("admin")
+                 .password(passwordEncoder.encode("admin123"))
+                 .roles("ADMIN")
+@@ -156,7 +161,11 @@ public class SecurityConfig {
+         UserDetails lawyer = User.withUsername("lawyer").password(passwordEncoder.encode("lawyer123")).roles("LAWYER").build();
+         UserDetails lawyer2 = User.withUsername("lawyer2").password(passwordEncoder.encode("lawyer2123")).roles("LAWYER").build();
+         UserDetails user2 = User.withUsername("user2").password(passwordEncoder.encode("user2123")).roles("USER").build();
+-        return new InMemoryUserDetailsManager(admin, user, lawyer, lawyer2, user2);
++        InMemoryUserDetailsManager users = new InMemoryUserDetailsManager(user, lawyer, lawyer2, user2);
++        if (adminEnabled) {
++            users.createUser(admin);
++        }
++        return users;
+     }
+ 
+     @Bean
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 new file mode 100644
-index 0000000..7d87ffa
+index 0000000..d0c3a26
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 @@ -0,0 +1,102 @@
@@ -154,9 +195,61 @@ index 627a31a..3e830a5 100644
      private String normalizeCaseType(String selectedCaseType, String coreFact) {
          String selected = normalize(selectedCaseType);
          if (isSupportedCaseType(selected) && !"UNKNOWN".equals(selected)) {
+diff --git a/src/main/resources/application.properties b/src/main/resources/application.properties
+index 7470e29..54fa56e 100644
+--- a/src/main/resources/application.properties
++++ b/src/main/resources/application.properties
+@@ -9,8 +9,6 @@ spring.jpa.hibernate.ddl-auto=create-drop
+ spring.jpa.show-sql=true
+ spring.jpa.properties.hibernate.format_sql=true
+ spring.jpa.properties.hibernate.session_factory.statement_inspector=com.ohgiraffers.handlermethod.support.SqlStatementInspector
+-spring.h2.console.enabled=true
+-spring.h2.console.path=/h2-console
+ 
+ # Uploaded files are stored as JPA BLOBs in the current database.
+ intake.documents.max-bytes=${INTAKE_DOCUMENT_MAX_BYTES:5242880}
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/config/DemoAdminAccountTest.java b/src/test/java/com/ohgiraffers/handlermethod/config/DemoAdminAccountTest.java
+new file mode 100644
+index 0000000..e5f3ca0
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/config/DemoAdminAccountTest.java
+@@ -0,0 +1,33 @@
++package com.ohgiraffers.handlermethod.config;
++
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++/** A deployed run turns the fixed admin account off, so its known password cannot open the all-user APIs. */
++@SpringBootTest(properties = {"spring.jpa.show-sql=false", "legal.demo.admin-enabled=false"})
++@AutoConfigureMockMvc
++class DemoAdminAccountTest {
++    @Autowired MockMvc mvc;
++
++    private int login(String username, String password) throws Exception {
++        return mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}"))
++                .andReturn().getResponse().getStatus();
++    }
++
++    @Test
++    void fixedAdminCannotSignInWhenTurnedOff() throws Exception {
++        org.assertj.core.api.Assertions.assertThat(login("admin", "admin123")).isEqualTo(401);
++    }
++
++    @Test
++    void ordinaryUsersStillSignIn() throws Exception {
++        org.assertj.core.api.Assertions.assertThat(login("user", "user123")).isEqualTo(200);
++    }
++}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
 new file mode 100644
-index 0000000..0548a7e
+index 0000000..b033174
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
 @@ -0,0 +1,90 @@
