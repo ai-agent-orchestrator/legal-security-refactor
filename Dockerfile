@@ -40,7 +40,7 @@ COPY --from=fastapi_source /fixtures/rag/guides/ ./fixtures/rag/guides/
 COPY integrations/legal_rag.py ./app/services/legal_rag.py
 COPY integrations/reference_policy.py ./app/security/reference_policy.py
 COPY integrations/legal_ontology.json ./fixtures/rag/ontology.json
-COPY integrations/legal_rag.patch integrations/test_*.py /tmp/legal-rag/
+COPY integrations/legal_rag.patch integrations/test_*.py integrations/verify_audit_chain.py /tmp/legal-rag/
 RUN apt-get update && \
     apt-get install -y --no-install-recommends patch && \
     rm -rf /var/lib/apt/lists/* && \

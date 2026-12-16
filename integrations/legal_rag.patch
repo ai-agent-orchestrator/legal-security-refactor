@@ -800,21 +800,22 @@ index 11a1cda..81c88be 100644
              if event in row.events or len(row.events) >= self.threshold:
                  return False
 diff --git a/app/security/session_actions.py b/app/security/session_actions.py
-index 025c8c3..50dd7b8 100644
+index 025c8c3..991b31d 100644
 --- a/app/security/session_actions.py
 +++ b/app/security/session_actions.py
-@@ -1,5 +1,10 @@
+@@ -1,5 +1,11 @@
  """L02: context, session blocks, and confirmed user-input policy risk events."""
  from collections import deque
 +from datetime import datetime, timezone
 +from hashlib import sha256
 +import json
 +import logging
++import os
 +import sys
  from threading import Lock
  from app.security.context import Envelope, RequestContext, fingerprint
  from app.security.decisions import ActionDecision, Decision, SecurityError
-@@ -14,6 +19,26 @@ RISK_REASONS = frozenset({
+@@ -14,6 +20,60 @@ RISK_REASONS = frozenset({
  })
  
  
@@ -827,21 +828,55 @@ index 025c8c3..50dd7b8 100644
 +    _AUDIT.propagate = False
 +
 +
++_ZERO_HASH = "0" * 64
++_chain_lock = Lock()
++_chain_hash: str | None = None
++
++
++def _reset_chain_in_child() -> None:
++    global _chain_lock, _chain_hash
++    _chain_lock = Lock()
++    _chain_hash = None
++
++
++def _write_record(record: dict, previous: str) -> str:
++    record["prev"] = previous
++    canonical = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
++    digest = sha256((previous + canonical).encode("utf-8")).hexdigest()
++    record["hash"] = digest
++    _AUDIT.info(json.dumps(record, ensure_ascii=False))
++    return digest
++
++
++def _start_record() -> dict:
++    return {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "event": "chain_start"}
++
++
++if hasattr(os, "register_at_fork"):
++    os.register_at_fork(after_in_child=_reset_chain_in_child)
++
++_chain_hash = _write_record(_start_record(), _ZERO_HASH)
++
++
 +def audit_line(source: Envelope, *, stage: str, reason: str, outcome: str,
 +               rule: str | None = None, severity: str | None = None) -> dict:
 +    """One audit record: identifiers, stage and rule only. Never text, prompts, keys or personal data."""
++    global _chain_hash
 +    record = {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
 +              "event": "security", "traceId": source.context.trace_id,
 +              "session": sha256(source.context.session_id.encode()).hexdigest()[:12],
 +              "stage": stage, "reasonCode": reason, "rule": rule, "severity": severity, "outcome": outcome}
-+    _AUDIT.info(json.dumps(record, ensure_ascii=False))
++    with _chain_lock:
++        if _chain_hash is None:
++            _chain_hash = _write_record(_start_record(), _ZERO_HASH)
++        _chain_hash = _write_record(record, _chain_hash)
 +    return record
 +
 +
  class SessionRiskActions:
      def __init__(self, store: RiskStore):
          self.store = store
-@@ -35,18 +60,24 @@ class SessionRiskActions:
+@@ -35,18 +95,24 @@ class SessionRiskActions:
              return ActionDecision(Decision.BLOCK, "DYNAMIC_SESSION_BLOCKED")
          return ActionDecision()
  
