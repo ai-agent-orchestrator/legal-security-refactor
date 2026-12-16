@@ -126,6 +126,29 @@ jobs:
           assert call("GET", f"/api/intakes/{key}", "tenant-a")[0] == 200
           print("tenant isolation ok")
           PY
+      - name: Verify optional Redis state stores
+        run: |
+          set -eu
+          fastapi_source="$(docker compose --profile image-build config --format json | jq -er '.services["legal-app"].build.additional_contexts.fastapi_source')"
+          docker build --target fastapi-test --build-context "fastapi_source=$fastapi_source" -t legal-redis-test .
+          docker network create --internal legal-redis-ci
+          cleanup_redis() {
+            docker rm -f redis-ci >/dev/null 2>&1 || true
+            docker network rm legal-redis-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup_redis EXIT
+          docker run -d --name redis-ci --network legal-redis-ci \
+            redis:8.12.2@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030 \
+            redis-server --save "" --appendonly no
+          for attempt in $(seq 15); do
+            if docker exec redis-ci redis-cli ping | grep -qx PONG; then break; fi
+            sleep 1
+          done
+          docker exec redis-ci redis-cli ping | grep -qx PONG
+          docker run --rm --network legal-redis-ci -w /opt/legal/intake \
+            --env REDIS_TEST_REQUIRED=1 --env REDIS_TEST_URL=redis://redis-ci:6379 \
+            --entrypoint /opt/legal/venv/bin/python legal-redis-test \
+            -m unittest discover -s /tmp/legal-rag -p test_redis_stores.py
       - name: Show logs on failure
         if: failure()
         run: docker logs legal || true

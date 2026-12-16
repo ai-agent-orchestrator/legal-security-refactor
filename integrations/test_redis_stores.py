@@ -1,0 +1,135 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import os
+import unittest
+from urllib.parse import urlsplit
+
+from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.main import create_app
+from app.security.budget_store import BudgetStore
+from app.security.decisions import SecurityError
+from app.security.rate_store import RateStore
+from app.security.risk_store import RiskStore
+from app.security.state_store import build_stores
+
+
+TEST_URL = os.environ.get("REDIS_TEST_URL")
+REQUIRE_REDIS = bool(os.environ.get("REDIS_TEST_REQUIRED") or TEST_URL)
+
+
+def load_tests(loader, tests, pattern):
+    if not REQUIRE_REDIS:
+        # The ordinary build exercises the memory backend without a Redis service.
+        return unittest.TestSuite()
+    return tests
+
+
+class RedisStateTest(unittest.TestCase):
+    def setUp(self):
+        if not TEST_URL:
+            raise RuntimeError("REDIS_TEST_URL is required for the Redis CI step")
+        from app.security.redis_stores import connect_redis
+
+        # Each case gets its own database on the disposable CI server.
+        cases = sorted(name for name in dir(type(self)) if name.startswith("test_"))
+        database = 1 + cases.index(self._testMethodName)
+        url = urlsplit(TEST_URL)._replace(path=f"/{database}").geturl()
+        self.client = connect_redis(url)
+        self.addCleanup(self.client.close)
+        self.client.ping()
+        self.now = datetime(2026, 12, 16, 14, 59, 59, tzinfo=timezone.utc)
+        self.seconds = 100.0
+
+    def redis_budget(self):
+        from app.security.redis_stores import RedisBudgetStore
+
+        return RedisBudgetStore(self.client, Decimal("1"), Decimal("0.20"), lambda: self.now)
+
+    def test_budget_same_rules_as_memory(self):
+        stores = (BudgetStore(Decimal("1"), Decimal("0.20"), lambda: self.now), self.redis_budget())
+        for store in stores:
+            for owner in range(5):
+                reservation = store.reserve(Decimal("0.20"), f"owner{owner}")
+                self.assertIsNotNone(reservation)
+                self.assertIsNone(store.reserve(Decimal("0.01"), f"owner{owner}"))
+                self.assertTrue(store.settle(reservation, "ESTIMATED"))
+                self.assertFalse(store.settle(reservation, "ESTIMATED"))
+            self.assertIsNone(store.reserve(Decimal("0.01"), "sixth"))
+            self.assertEqual(store.spent_today(), Decimal("1"))
+        self.now += timedelta(seconds=1)
+        open_reservations = []
+        for store in stores:
+            self.assertEqual(store.spent_today(), Decimal(0))
+            reserve = store.reserve(Decimal("0.20"), "owner0")
+            self.assertIsNotNone(reserve)
+            open_reservations.append(reserve)
+        self.now += timedelta(days=1)
+        for store, reserve in zip(stores, open_reservations, strict=True):
+            self.assertTrue(store.settle(reserve, "REPORTED", Decimal("0.20")))
+            self.assertEqual(store.spent_today(), Decimal(0))
+
+    def test_rate_same_rules_as_memory(self):
+        from app.security.redis_stores import RedisRateStore
+
+        stores = (RateStore(2, 2, lambda: self.seconds),
+                  RedisRateStore(self.client, 2, 2, lambda: self.seconds))
+        for store in stores:
+            self.assertTrue(store.hit("owner"))
+            self.assertTrue(store.hit("owner"))
+            self.assertFalse(store.hit("owner"))
+            self.assertTrue(store.hit("other"))
+            with self.assertRaisesRegex(SecurityError, "RATE_STORE_CAPACITY_EXCEEDED"):
+                store.hit("third")
+        self.seconds += 60
+        for store in stores:
+            self.assertTrue(store.hit("third"))
+
+    def test_risk_lock_same_as_memory(self):
+        from app.security.redis_stores import RedisRiskStore
+
+        for store in (RiskStore(900, 1, 2), RedisRiskStore(self.client, 900, 1, 2)):
+            self.assertFalse(store.blocked("owner"))
+            self.assertTrue(store.record("owner", "a", "input", "TEST"))
+            self.assertFalse(store.record("owner", "a", "input", "TEST"))
+            self.assertTrue(store.record("owner", "b", "input", "TEST"))
+            self.assertTrue(store.blocked("owner"))
+            self.assertFalse(store.record("owner", "c", "input", "TEST"))
+            with self.assertRaisesRegex(SecurityError, "RISK_STORE_CAPACITY_EXCEEDED"):
+                store.record("other", "d", "input", "TEST")
+
+    def test_concurrent_reserve_never_exceeds_limit(self):
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            reservations = list(pool.map(
+                lambda n: self.redis_budget().reserve(Decimal("0.05"), f"owner{n}"), range(50)))
+        self.assertEqual(sum(key is not None for key in reservations), 20)
+
+    def test_redis_down_returns_503_and_spring_fallback_path(self):
+        settings = Settings(_env_file=None, state_backend="redis", redis_url="redis://127.0.0.1:1",
+                            fake_llm=True, guardrail_backend="local")
+        risk, budget, rate = build_stores(settings)
+        for operation in (lambda: risk.blocked("owner"), lambda: budget.reserve(Decimal("0.01"), "owner"),
+                          lambda: rate.hit("owner")):
+            with self.assertRaisesRegex(SecurityError, "STATE_STORE_UNAVAILABLE") as caught:
+                operation()
+            self.assertEqual(caught.exception.status, 503)
+        with TestClient(create_app(settings)) as client:
+            response = client.post("/api/intakes", json={"clientName": "합성", "caseType": "CIVIL",
+                                                          "coreStatement": "상담 준비 자료"})
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["code"], "STATE_STORE_UNAVAILABLE")
+
+    def test_keys_have_ttl(self):
+        from app.security.redis_stores import RedisRateStore, RedisRiskStore
+
+        self.redis_budget().reserve(Decimal("0.01"), "owner")
+        RedisRateStore(self.client, 10).hit("owner")
+        RedisRiskStore(self.client, 900, 1000, 3).record("owner", "a", "input", "TEST")
+        for kind, maximum in (("budget", 172800), ("rate", 120), ("risk", 900)):
+            keys = list(self.client.scan_iter(match=f"legal:v1:{kind}:*"))
+            self.assertTrue(keys)
+            for key in keys:
+                self.assertLessEqual(1, self.client.ttl(key))
+                self.assertLessEqual(self.client.ttl(key), maximum)

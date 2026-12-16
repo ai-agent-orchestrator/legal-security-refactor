@@ -32,6 +32,8 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/legal/venv UV_PYTHON_DOWNLOADS=never
 WORKDIR /opt/legal/intake
 COPY --from=fastapi_source /pyproject.toml /uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
+COPY integrations/requirements-redis.txt /tmp/requirements-redis.txt
+RUN uv pip install --python /opt/legal/venv/bin/python --no-deps --require-hashes -r /tmp/requirements-redis.txt
 COPY --from=fastapi_source /app/ ./app/
 COPY --from=fastapi_source /fixtures/rag/guides.json ./fixtures/rag/guides.json
 COPY --from=fastapi_source /fixtures/rag/guides/ ./fixtures/rag/guides/

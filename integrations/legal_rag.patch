@@ -538,6 +538,209 @@ index 0000000..f6509cd
 +                return False
 +            window.append(now)
 +            return True
+diff --git a/app/security/redis_stores.py b/app/security/redis_stores.py
+new file mode 100644
+index 0000000..36a185d
+--- /dev/null
++++ b/app/security/redis_stores.py
+@@ -0,0 +1,197 @@
++"""Redis implementations for the single-server state backend."""
++
++from collections.abc import Callable
++from datetime import datetime
++from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
++from uuid import uuid4
++
++from redis import ConnectionPool, Redis, RedisError
++from redis.backoff import NoBackoff
++from redis.connection import parse_url
++from redis.retry import Retry
++
++from app.security.budget_store import KST
++from app.security.decisions import SecurityError
++
++
++BUDGET_TTL = 48 * 60 * 60
++RATE_TTL_MS = 120_000
++NANODOLLARS = Decimal(10**9)
++MAX_MONEY_UNITS = 2**52 - 1
++
++_RESERVE = """
++local amount = tonumber(ARGV[1])
++local total = tonumber(redis.call('GET', KEYS[1]) or '0')
++if total + amount > tonumber(ARGV[2]) then return 0 end
++local has_owner = KEYS[2] ~= KEYS[1]
++if has_owner and ARGV[3] ~= '' then
++    local owner = tonumber(redis.call('GET', KEYS[2]) or '0')
++    if owner + amount > tonumber(ARGV[3]) then return 0 end
++end
++redis.call('INCRBY', KEYS[1], ARGV[1])
++redis.call('EXPIRE', KEYS[1], ARGV[4])
++if has_owner then
++    redis.call('INCRBY', KEYS[2], ARGV[1])
++    redis.call('EXPIRE', KEYS[2], ARGV[4])
++end
++redis.call('HSET', KEYS[3], 'global', KEYS[1], 'owner', KEYS[2], 'amount', ARGV[1], 'state', 'OPEN')
++redis.call('EXPIRE', KEYS[3], ARGV[4])
++return 1
++"""
++
++_SETTLE = """
++local global_key, owner_key, reserved, state = unpack(
++    redis.call('HMGET', KEYS[1], 'global', 'owner', 'amount', 'state'))
++if state ~= 'OPEN' then return 0 end
++local actual = ARGV[1] == 'RELEASED' and 0 or tonumber(ARGV[2]) or tonumber(reserved)
++local delta = string.format('%.0f', actual - tonumber(reserved))
++if redis.call('EXISTS', global_key) == 1 then
++    redis.call('INCRBY', global_key, delta)
++end
++if owner_key ~= global_key and redis.call('EXISTS', owner_key) == 1 then
++    redis.call('INCRBY', owner_key, delta)
++end
++redis.call('HSET', KEYS[1], 'state', ARGV[1])
++return 1
++"""
++
++_RATE_HIT = """
++local now = tonumber(ARGV[1])
++if not now then
++    local stamp = redis.call('TIME')
++    now = tonumber(stamp[1]) * 1000 + math.floor(tonumber(stamp[2]) / 1000)
++end
++local cutoff = now - 60000
++redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', cutoff)
++if not redis.call('ZSCORE', KEYS[1], ARGV[2])
++        and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return -1 end
++redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', cutoff)
++if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then return 0 end
++redis.call('ZADD', KEYS[2], now, ARGV[5])
++redis.call('PEXPIRE', KEYS[2], ARGV[6])
++redis.call('ZADD', KEYS[1], now, ARGV[2])
++redis.call('PEXPIRE', KEYS[1], ARGV[6])
++return 1
++"""
++
++_RISK_RECORD = """
++local stamp = redis.call('TIME')
++local now = tonumber(stamp[1]) * 1000 + math.floor(tonumber(stamp[2]) / 1000)
++redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
++if not redis.call('ZSCORE', KEYS[1], ARGV[1])
++        and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return -1 end
++local recorded = 0
++if redis.call('SCARD', KEYS[2]) < tonumber(ARGV[4]) then
++    recorded = redis.call('SADD', KEYS[2], ARGV[2])
++end
++redis.call('PEXPIRE', KEYS[2], ARGV[5])
++redis.call('ZADD', KEYS[1], now + tonumber(ARGV[5]), ARGV[1])
++redis.call('PEXPIRE', KEYS[1], ARGV[5])
++return recorded
++"""
++
++
++def connect_redis(url: str) -> Redis:
++    try:
++        options = parse_url(url)
++        options.update(socket_timeout=0.25, socket_connect_timeout=0.25,
++                       retry=Retry(NoBackoff(), 0), retry_on_error=[])
++        return Redis.from_pool(ConnectionPool(**options))
++    except (ValueError, RedisError):
++        raise ValueError("Invalid REDIS_URL for the Redis state backend") from None
++
++
++def _redis_call(command, *arguments):
++    try:
++        return command(*arguments)
++    except RedisError:
++        raise SecurityError("STATE_STORE_UNAVAILABLE", 503) from None
++
++
++def _money_units(amount: Decimal, rounding) -> int:
++    if not amount.is_finite() or amount < 0:
++        raise ValueError("invalid budget amount")
++    if amount > Decimal(MAX_MONEY_UNITS) / NANODOLLARS:
++        raise ValueError("budget amount exceeds Redis ledger range")
++    return int((amount * NANODOLLARS).to_integral_value(rounding=rounding))
++
++
++class RedisBudgetStore:
++    def __init__(
++        self,
++        client: Redis,
++        limit: Decimal,
++        owner_limit: Decimal | None = None,
++        clock: Callable[[], datetime] = lambda: datetime.now(KST),
++    ):
++        self._client = client
++        self._limit = _money_units(limit, ROUND_FLOOR)
++        self._owner_limit = "" if owner_limit is None else _money_units(owner_limit, ROUND_FLOOR)
++        self._clock = clock
++
++    def _key(self, owner: str | None, day: str) -> str:
++        return f"legal:v1:budget:{owner if owner is not None else 'global'}:{day}"
++
++    def reserve(self, amount: Decimal, owner: str | None = None) -> str | None:
++        day = self._clock().astimezone(KST).date().isoformat()
++        key = uuid4().hex
++        units = _money_units(amount, ROUND_CEILING)
++        reserved = _redis_call(
++            self._client.eval, _RESERVE, 3, self._key(None, day), self._key(owner, day),
++            f"legal:v1:budget:reservation:{key}", units, self._limit, self._owner_limit, BUDGET_TTL,
++        )
++        return key if reserved else None
++
++    def settle(self, key: str, state: str, actual: Decimal | None = None) -> bool:
++        if state not in {"REPORTED", "ESTIMATED", "RELEASED"}:
++            raise ValueError("invalid settlement")
++        units = "" if actual is None else _money_units(actual, ROUND_CEILING)
++        return bool(_redis_call(self._client.eval, _SETTLE, 1, f"legal:v1:budget:reservation:{key}", state, units))
++
++    def spent_today(self, owner: str | None = None) -> Decimal:
++        day = self._clock().astimezone(KST).date().isoformat()
++        units = _redis_call(self._client.get, self._key(owner, day))
++        return Decimal(int(units or 0)) / NANODOLLARS
++
++
++class RedisRateStore:
++    def __init__(
++        self, client: Redis, per_minute: int, capacity: int = 1000,
++        clock: Callable[[], float] | None = None,
++    ):
++        if per_minute < 1 or capacity < 1:
++            raise ValueError("rate and capacity must be positive")
++        self._client = client
++        self._per_minute = per_minute
++        self._capacity = capacity
++        self._clock = clock
++
++    def hit(self, owner: str) -> bool:
++        now = "" if self._clock is None else int(self._clock() * 1000)
++        result = _redis_call(
++            self._client.eval, _RATE_HIT, 2, "legal:v1:rate:global", f"legal:v1:rate:{owner}",
++            now, owner, self._capacity, self._per_minute, uuid4().hex, RATE_TTL_MS,
++        )
++        if result == -1:
++            raise SecurityError("RATE_STORE_CAPACITY_EXCEEDED", 503)
++        return bool(result)
++
++
++class RedisRiskStore:
++    def __init__(self, client: Redis, ttl: float, capacity: int, threshold: int):
++        self._client = client
++        self._ttl_ms = max(1, int(ttl * 1000))
++        self._capacity = capacity
++        self._threshold = threshold
++
++    def blocked(self, session: str) -> bool:
++        return _redis_call(self._client.scard, f"legal:v1:risk:{session}") >= self._threshold
++
++    def record(self, session: str, trace: str, stage: str, reason: str) -> bool:
++        recorded = _redis_call(
++            self._client.eval, _RISK_RECORD, 2, "legal:v1:risk:global", f"legal:v1:risk:{session}",
++            session, f"{trace}:{stage}", self._capacity, self._threshold, self._ttl_ms,
++        )
++        if recorded == -1:
++            raise SecurityError("RISK_STORE_CAPACITY_EXCEEDED", 503)
++        return bool(recorded)
 diff --git a/app/security/resource_actions.py b/app/security/resource_actions.py
 index 74dfe1d..9a75527 100644
 --- a/app/security/resource_actions.py
@@ -709,10 +912,10 @@ index 779188a..70c5b0a 100644
 +                                        rule=rule, severity=severity)
 diff --git a/app/security/state_store.py b/app/security/state_store.py
 new file mode 100644
-index 0000000..c1307cf
+index 0000000..4226ca9
 --- /dev/null
 +++ b/app/security/state_store.py
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,47 @@
 +"""State store contracts and backend selection."""
 +
 +from decimal import Decimal
@@ -747,7 +950,14 @@ index 0000000..c1307cf
 +    if settings.state_backend == "redis":
 +        if settings.redis_url is None or not settings.redis_url.get_secret_value().strip():
 +            raise ValueError("REDIS_URL is required for the Redis state backend")
-+        raise NotImplementedError("Redis state backend is not available")
++        from app.security.redis_stores import RedisBudgetStore, RedisRateStore, RedisRiskStore, connect_redis
++
++        client = connect_redis(settings.redis_url.get_secret_value())
++        return (
++            RedisRiskStore(client, settings.risk_ttl_seconds, settings.risk_max_sessions, settings.risk_block_threshold),
++            RedisBudgetStore(client, settings.budget_limit_usd, settings.budget_owner_daily_limit_usd),
++            RedisRateStore(client, settings.request_rate_per_minute),
++        )
 +    return (
 +        RiskStore(settings.risk_ttl_seconds, settings.risk_max_sessions, settings.risk_block_threshold),
 +        BudgetStore(settings.budget_limit_usd, settings.budget_owner_daily_limit_usd),
