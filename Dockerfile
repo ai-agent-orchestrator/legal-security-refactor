@@ -10,6 +10,11 @@ RUN npm run build
 FROM eclipse-temurin:21-jdk-noble AS spring-build
 WORKDIR /build/spring
 COPY --from=legal_source /backend/guardrail-ready-policy-checker/ ./
+COPY integrations/spring_guidance.patch /tmp/spring_guidance.patch
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends patch && \
+    rm -rf /var/lib/apt/lists/* && \
+    patch --batch --forward --fuzz=0 -p1 < /tmp/spring_guidance.patch
 # Serve React from the existing Spring origin so the browser and APIs share port 8080.
 COPY --from=react-build /build/react/dist/ ./src/main/resources/static/
 RUN sh ./gradlew --no-daemon build && \
@@ -27,6 +32,8 @@ COPY --from=fastapi_source /app/ ./app/
 COPY --from=fastapi_source /fixtures/rag/guides.json ./fixtures/rag/guides.json
 COPY --from=fastapi_source /fixtures/rag/guides/ ./fixtures/rag/guides/
 COPY integrations/legal_rag.py ./app/services/legal_rag.py
+COPY integrations/reference_policy.py ./app/security/reference_policy.py
+COPY integrations/legal_ontology.json ./fixtures/rag/ontology.json
 COPY integrations/legal_rag.patch integrations/test_legal_rag.py /tmp/legal-rag/
 RUN apt-get update && \
     apt-get install -y --no-install-recommends patch && \
@@ -67,11 +74,15 @@ cd /opt/legal/intake
 /opt/legal/venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
 intake=$!
 # The upstream demo has fixed accounts. Use a fresh signing key for each run.
+# Spring's own AI paths (direct LLM, NeMo client) point at a closed port, so the only AI route is
+# the loopback call to FastAPI from the receipt page.
 JWT_SECRET="$(head -c 32 /dev/urandom | base64)" /opt/java/openjdk/bin/java \
     -Djava.io.tmpdir=/tmp -Dserver.address=127.0.0.1 -Dserver.port=8080 \
     -Dspring.h2.console.enabled=false -Dspring.jpa.show-sql=false \
     -Dmanagement.endpoints.web.exposure.include=health \
     -Dmanagement.endpoint.health.show-details=never -Dsearch.enabled=false \
+    -Dlegal.guidance.base-url=http://127.0.0.1:8000 \
+    -Dguardrails.base-url=http://127.0.0.1:9 -Dllm.base-url=http://127.0.0.1:9 \
     -jar /opt/legal/legal-web.jar &
 web=$!
 trap 'kill "$intake" "$web" 2>/dev/null || true' INT TERM

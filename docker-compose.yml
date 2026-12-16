@@ -13,6 +13,7 @@
 # Synthetic data only. The upstream Spring app contains demo credentials.
 # curl -fsS http://127.0.0.1:8080/intake.html
 # curl -fsS http://127.0.0.1:8080/api/legal/procedures
+# Log in as the demo user, then POST /api/legal-intake/minimal: clientGuideMessage comes from FastAPI.
 # curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/h2-console   # expect anything but 200
 # curl -fsS http://127.0.0.1:8000/health   # expect connection refused: FastAPI is not forwarded
 # openshell policy get --base homework-legal > base.yaml && openshell policy get --full homework-legal > full.yaml

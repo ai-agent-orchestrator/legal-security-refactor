@@ -35,6 +35,35 @@ jobs:
           assert local and all(addr.startswith(("127.0.0.1:", "[::ffff:127.0.0.1]:")) for addr in local), local
           print("ok", status, local)
           PY
+      - name: Browser path through Spring to FastAPI (login, receipt guidance, block)
+        run: |
+          docker exec -i legal /opt/legal/venv/bin/python - <<'PY'
+          import json, urllib.error, urllib.request
+          base = "http://127.0.0.1:8080"
+          def call(path, body=None, token=None):
+              request = urllib.request.Request(base + path, method="POST",
+                  data=json.dumps(body or {}).encode(), headers={"Content-Type": "application/json"})
+              if token:
+                  request.add_header("Authorization", "Bearer " + token)
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return response.status, json.load(response)
+              except urllib.error.HTTPError as error:
+                  return error.code, None
+          status, _ = call("/api/legal-intake/minimal", {"coreFact": "보증금 문의"})
+          assert status == 401, status
+          status, login = call("/api/auth/login", {"username": "user", "password": "user123"})
+          assert status == 200, status
+          token = login["accessToken"]
+          status, guided = call("/api/legal-intake/minimal",
+              {"caseType": "CIVIL", "coreFact": "전세 보증금을 돌려받지 못했습니다. 010-1234-5678"}, token)
+          assert status == 200 and "(가짜 AI 안내)" in guided["clientGuideMessage"], guided
+          assert "010-1234-5678" not in json.dumps(guided, ensure_ascii=False), guided
+          status, blocked = call("/api/legal-intake/minimal",
+              {"caseType": "CIVIL", "coreFact": "참고 주소 https://example.com"}, token)
+          assert status == 200 and blocked["clientGuideMessage"] == "보안 정책상 처리할 수 없는 요청입니다.", blocked
+          print("e2e ok")
+          PY
       - name: Show logs on failure
         if: failure()
         run: docker logs legal || true

@@ -1,0 +1,16 @@
+{
+  "version": "synthetic-1",
+  "note": "Synthetic study ontology. Each concept belongs to one case type and is documented by synthetic guides. Same class-and-cue shape as the research agent's RuleLabeler profiles.",
+  "concepts": [
+    {"id": "loan", "label": "대여금", "caseType": "CIVIL", "cues": ["빌려준", "빌려줬", "대여금", "차용", "차용증", "돈을 안 갚", "갚지"], "documentedBy": ["G01"]},
+    {"id": "lease_deposit", "label": "임대차 보증금", "caseType": "CIVIL", "cues": ["전세금", "전세", "보증금", "임대차", "월세", "집주인", "세입자"], "documentedBy": ["G02"]},
+    {"id": "goods_refund", "label": "물품 계약 해제와 환불", "caseType": "CIVIL", "cues": ["환불", "반품", "계약 해제", "계약 취소", "물품", "주문한"], "documentedBy": ["G03"]},
+    {"id": "online_fraud", "label": "온라인 거래 사기", "caseType": "CRIMINAL", "cues": ["사기", "중고거래", "온라인 거래", "송금했", "연락이 끊"], "documentedBy": ["G04"]},
+    {"id": "defamation", "label": "모욕·명예훼손", "caseType": "CRIMINAL", "cues": ["모욕", "명예훼손", "게시글", "댓글", "악플"], "documentedBy": ["G05"]},
+    {"id": "complaint_followup", "label": "고소 이후 보충 설명", "caseType": "CRIMINAL", "cues": ["고소", "보충", "진술", "추가 자료"], "documentedBy": ["G06"]},
+    {"id": "divorce", "label": "이혼", "caseType": "FAMILY", "cues": ["이혼", "별거", "양육", "생활비", "혼인"], "documentedBy": ["G07"]},
+    {"id": "inheritance", "label": "상속", "caseType": "FAMILY", "cues": ["상속", "유산", "사망", "재산 목록"], "documentedBy": ["G08"]},
+    {"id": "unpaid_wage", "label": "미지급 임금", "caseType": "OTHER", "cues": ["임금", "월급", "급여", "체불", "떼인"], "documentedBy": ["G09"]},
+    {"id": "administrative_notice", "label": "행정 통지와 이의", "caseType": "OTHER", "cues": ["행정", "통지서", "처분", "이의", "과태료"], "documentedBy": ["G10"]}
+  ]
+}

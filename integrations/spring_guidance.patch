@@ -1,0 +1,249 @@
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
+new file mode 100644
+index 0000000..7d87ffa
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
+@@ -0,0 +1,100 @@
++package com.ohgiraffers.handlermethod.legal;
++
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.http.MediaType;
++import org.springframework.http.client.JdkClientHttpRequestFactory;
++import org.springframework.stereotype.Component;
++import org.springframework.web.client.RestClient;
++
++import java.net.http.HttpClient;
++import java.nio.charset.StandardCharsets;
++import java.time.Duration;
++import java.util.Optional;
++import java.util.UUID;
++
++/**
++ * Asks the FastAPI guidance service that runs in the same sandbox on loopback.
++ * Spring keeps authentication; FastAPI keeps the AI guards. Empty means "use the rule-based text".
++ */
++@Component
++public class FastApiGuidanceClient {
++
++    static final int MAX_STATEMENT = 100;
++
++    private final RestClient restClient;
++
++    public FastApiGuidanceClient(
++            RestClient.Builder builder,
++            @Value("${legal.guidance.base-url:}") String baseUrl,
++            @Value("${legal.guidance.timeout-ms:15000}") long timeoutMs
++    ) {
++        if (baseUrl == null || baseUrl.isBlank()) {
++            this.restClient = null;
++            return;
++        }
++        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
++                .connectTimeout(Duration.ofMillis(timeoutMs)).build());
++        factory.setReadTimeout(Duration.ofMillis(timeoutMs));
++        this.restClient = builder.clone().baseUrl(baseUrl).requestFactory(factory).build();
++    }
++
++    public Optional<String> guide(String caseType, String maskedStatement, String desiredNextStep, String username) {
++        if (restClient == null || maskedStatement == null || maskedStatement.isBlank()) {
++            return Optional.empty();
++        }
++        String sessionId = sessionId(username);
++        try {
++            FastApiReply created = restClient.post()
++                    .uri("/api/intakes")
++                    .header("X-Session-ID", sessionId)
++                    .contentType(MediaType.APPLICATION_JSON)
++                    .body(new IntakeCreate("의뢰인", fastApiCaseType(caseType), limit(maskedStatement),
++                            desiredNextStep == null || desiredNextStep.isBlank() ? null : limit(desiredNextStep)))
++                    .retrieve()
++                    .body(FastApiReply.class);
++            if (created == null) {
++                return Optional.empty();
++            }
++            if (Boolean.TRUE.equals(created.blocked()) || created.intakeId() == null) {
++                return answer(created);
++            }
++            FastApiReply guidance = restClient.post()
++                    .uri("/api/intakes/{id}/guidance", created.intakeId())
++                    .header("X-Session-ID", sessionId)
++                    .retrieve()
++                    .body(FastApiReply.class);
++            return answer(guidance);
++        } catch (RuntimeException exception) {
++            return Optional.empty();
++        }
++    }
++
++    /** The session is derived from the signed-in user, so a client cannot reset its risk count. */
++    static String sessionId(String username) {
++        String owner = username == null ? "anonymous" : username;
++        return "spring-" + UUID.nameUUIDFromBytes(owner.getBytes(StandardCharsets.UTF_8));
++    }
++
++    static String fastApiCaseType(String caseType) {
++        return switch (caseType == null ? "" : caseType) {
++            case "CIVIL", "CRIMINAL", "FAMILY" -> caseType;
++            default -> "OTHER";
++        };
++    }
++
++    static String limit(String value) {
++        return value.codePointCount(0, value.length()) <= MAX_STATEMENT
++                ? value
++                : value.substring(0, value.offsetByCodePoints(0, MAX_STATEMENT));
++    }
++
++    private static Optional<String> answer(FastApiReply reply) {
++        return Optional.ofNullable(reply).map(FastApiReply::answer).filter(text -> !text.isBlank());
++    }
++
++    record IntakeCreate(String clientName, String caseType, String coreStatement, String desiredNextStep) {
++    }
++
++    record FastApiReply(Long intakeId, Boolean blocked, String reasonCode, String answer) {
++    }
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
+index 627a31a..3e830a5 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
+@@ -1,6 +1,8 @@
+ package com.ohgiraffers.handlermethod.legal;
+ 
+ import com.ohgiraffers.handlermethod.riskengine.PrivacyOutputGuardService;
++import org.springframework.security.core.Authentication;
++import org.springframework.security.core.context.SecurityContextHolder;
+ import org.springframework.stereotype.Service;
+ 
+ import java.util.ArrayList;
+@@ -13,9 +15,12 @@ import java.util.Set;
+ public class MinimalLegalIntakeService {
+ 
+     private final PrivacyOutputGuardService privacyOutputGuardService;
++    private final FastApiGuidanceClient guidanceClient;
+ 
+-    public MinimalLegalIntakeService(PrivacyOutputGuardService privacyOutputGuardService) {
++    public MinimalLegalIntakeService(PrivacyOutputGuardService privacyOutputGuardService,
++                                     FastApiGuidanceClient guidanceClient) {
+         this.privacyOutputGuardService = privacyOutputGuardService;
++        this.guidanceClient = guidanceClient;
+     }
+ 
+     public MinimalLegalIntakeResponse analyze(MinimalLegalIntakeRequest request) {
+@@ -34,12 +39,19 @@ public class MinimalLegalIntakeService {
+                 checkedFacts,
+                 documents,
+                 blankToDefault(request.desiredNextStep(), "UNSPECIFIED"),
+-                clientGuideMessage(caseType, disputeArea),
++                guidanceClient.guide(caseType, privacyOutputGuardService.mask(request.coreFact()).content(),
++                                request.desiredNextStep(), currentUsername())
++                        .orElseGet(() -> clientGuideMessage(caseType, disputeArea)),
+                 "개인정보 보호를 위해 이름, 전화번호, 주민등록번호, 계좌번호 등은 답변에 그대로 표시하지 않습니다.",
+                 "위험 요청은 Fixed Guard에서, 반복 위험 행동은 Dynamic Guard에서, 긴 입력은 Cost Control에서 LLM 호출 전에 통제됩니다."
+         );
+     }
+ 
++    private String currentUsername() {
++        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
++        return authentication == null ? null : authentication.getName();
++    }
++
+     private String normalizeCaseType(String selectedCaseType, String coreFact) {
+         String selected = normalize(selectedCaseType);
+         if (isSupportedCaseType(selected) && !"UNKNOWN".equals(selected)) {
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
+new file mode 100644
+index 0000000..0548a7e
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
+@@ -0,0 +1,89 @@
++package com.ohgiraffers.handlermethod.legal;
++
++import com.sun.net.httpserver.HttpServer;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.web.client.RestClient;
++
++import java.io.IOException;
++import java.net.InetAddress;
++import java.net.InetSocketAddress;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Optional;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class FastApiGuidanceClientTest {
++
++    private HttpServer server;
++    private final List<String> calls = new ArrayList<>();
++
++    @AfterEach
++    void stop() {
++        if (server != null) {
++            server.stop(0);
++        }
++    }
++
++    @Test
++    void sendsMaskedFactsWithAUserBoundSessionAndReturnsTheGuidance() throws IOException {
++        start("{\"intakeId\":7,\"clientName\":\"의뢰인\"}", "{\"intakeId\":7,\"answer\":\"계약서를 준비하세요.\",\"model\":\"fake\"}");
++        Optional<String> answer = client(url()).guide("ELECTRONIC_LITIGATION", "보증금 010-1234-****", null, "user");
++
++        assertThat(answer).contains("계약서를 준비하세요.");
++        assertThat(calls).hasSize(2);
++        assertThat(calls.get(0)).contains("POST /api/intakes", "\"caseType\":\"OTHER\"", "보증금 010-1234-****",
++                "X-Session-ID=" + FastApiGuidanceClient.sessionId("user"));
++        assertThat(calls.get(1)).startsWith("POST /api/intakes/7/guidance");
++    }
++
++    @Test
++    void returnsTheBlockMessageWhenFastApiBlocksTheInput() throws IOException {
++        start("{\"blocked\":true,\"reasonCode\":\"BLOCKED_UNAUTHORIZED_REFERENCE\",\"answer\":\"보안 정책상 처리할 수 없는 요청입니다.\"}", "{}");
++        assertThat(client(url()).guide("CIVIL", "https://example.com", null, "user"))
++                .contains("보안 정책상 처리할 수 없는 요청입니다.");
++        assertThat(calls).hasSize(1);
++    }
++
++    @Test
++    void fallsBackWhenTheServiceIsOffOrFails() throws IOException {
++        assertThat(client("").guide("CIVIL", "보증금", null, "user")).isEmpty();
++        start(null, null);
++        assertThat(client(url()).guide("CIVIL", "보증금", null, "user")).isEmpty();
++    }
++
++    @Test
++    void keepsFastApiLimitsAndSessionFormat() {
++        String longText = "가".repeat(150);
++        assertThat(FastApiGuidanceClient.limit(longText)).hasSize(FastApiGuidanceClient.MAX_STATEMENT);
++        assertThat(FastApiGuidanceClient.sessionId("user")).matches("[A-Za-z0-9_.:-]+")
++                .isNotEqualTo(FastApiGuidanceClient.sessionId("user2"));
++    }
++
++    private void start(String intakeReply, String guidanceReply) throws IOException {
++        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
++        server.createContext("/", exchange -> {
++            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
++            String path = exchange.getRequestURI().getPath();
++            calls.add(exchange.getRequestMethod() + " " + path + " " + body
++                    + " X-Session-ID=" + exchange.getRequestHeaders().getFirst("X-Session-ID"));
++            String reply = path.endsWith("/guidance") ? guidanceReply : intakeReply;
++            byte[] bytes = (reply == null ? "{}" : reply).getBytes(StandardCharsets.UTF_8);
++            exchange.getResponseHeaders().add("Content-Type", "application/json");
++            exchange.sendResponseHeaders(reply == null ? 500 : 200, bytes.length);
++            exchange.getResponseBody().write(bytes);
++            exchange.close();
++        });
++        server.start();
++    }
++
++    private String url() {
++        return "http://127.0.0.1:" + server.getAddress().getPort();
++    }
++
++    private FastApiGuidanceClient client(String baseUrl) {
++        return new FastApiGuidanceClient(RestClient.builder(), baseUrl, 3000);
++    }
++}
