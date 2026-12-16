@@ -1,5 +1,19 @@
+diff --git a/app/clients/llm_client.py b/app/clients/llm_client.py
+index 39f716d..7a762eb 100644
+--- a/app/clients/llm_client.py
++++ b/app/clients/llm_client.py
+@@ -34,7 +34,8 @@ class FakeLlmClient:
+         return GeneratedText(
+             "(가짜 AI 안내) 상담 전에 사건 경위를 날짜순으로 정리하고, "
+             "계약서·대화 기록·입금 내역 등 현재 보유한 자료를 준비하세요. "
+-            "구체적인 다음 절차는 자료를 검토한 전문가와 확인하세요.", Decimal(0)
++            # No provider bill exists. The ledger charges its configured estimate for this demo.
++            "구체적인 다음 절차는 자료를 검토한 전문가와 확인하세요."
+         )
+ 
+     async def close(self) -> None:
 diff --git a/app/core/config.py b/app/core/config.py
-index 8a45e17..2991c0d 100644
+index 8a45e17..64fec7d 100644
 --- a/app/core/config.py
 +++ b/app/core/config.py
 @@ -20,7 +20,7 @@ class Settings(BaseSettings):
@@ -11,11 +25,19 @@ index 8a45e17..2991c0d 100644
      risk_max_sessions: int = Field(default=1000, ge=1)
      risk_block_threshold: int = Field(default=3, ge=1)
      generation_concurrent: int = Field(default=2, ge=1)
+@@ -28,6 +28,7 @@ class Settings(BaseSettings):
+     generation_wait_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
+     generation_timeout_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
+     budget_limit_usd: Decimal = Field(default=Decimal("1.00"), ge=0, allow_inf_nan=False)
++    budget_owner_daily_limit_usd: Decimal = Field(default=Decimal("0.20"), ge=0, allow_inf_nan=False)
+     generation_reservation_usd: Decimal = Field(default=Decimal("0.01"), gt=0, allow_inf_nan=False)
+     # Operator-configured prices; no price or billing accuracy is inferred.
+     input_usd_per_million_tokens: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
 diff --git a/app/core/exceptions.py b/app/core/exceptions.py
-index 45cc44c..713b48c 100644
+index 45cc44c..a63c9a5 100644
 --- a/app/core/exceptions.py
 +++ b/app/core/exceptions.py
-@@ -43,9 +43,12 @@ def register_exception_handlers(app: FastAPI) -> None:
+@@ -43,9 +43,14 @@ def register_exception_handlers(app: FastAPI) -> None:
  
      @app.exception_handler(PolicyBlocked)
      async def handle_policy(_: Request, exc: PolicyBlocked):
@@ -23,6 +45,8 @@ index 45cc44c..713b48c 100644
 +        if exc.decision.reason_code == "DYNAMIC_SESSION_BLOCKED":
 +            # The lock ends 15 minutes after the last blocked request, so say when to come back.
 +            answer = "보안 정책상 지금은 처리할 수 없습니다. 15분 뒤에 다시 시도해 주세요."
++        elif exc.decision.reason_code == "COST_LIMIT_BLOCKED":
++            answer = "오늘 AI 안내 사용량을 모두 썼어요. 내일 다시 이용해 주세요."
          return JSONResponse(status_code=200, content={
 -            "blocked": True, "reasonCode": exc.decision.reason_code,
 -            "answer": "보안 정책상 처리할 수 없는 요청입니다.",
@@ -30,6 +54,19 @@ index 45cc44c..713b48c 100644
          })
  
      @app.exception_handler(IntakeNotFoundError)
+diff --git a/app/main.py b/app/main.py
+index ca10837..16d5b68 100644
+--- a/app/main.py
++++ b/app/main.py
+@@ -28,7 +28,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+         risk = RiskStore(config.risk_ttl_seconds, config.risk_max_sessions, config.risk_block_threshold)
+         admission = AdmissionManager(config.generation_concurrent, config.generation_waiters,
+                                      config.generation_wait_seconds)
+-        budget = BudgetStore(config.budget_limit_usd)
++        budget = BudgetStore(config.budget_limit_usd, config.budget_owner_daily_limit_usd)
+         adapter = NemoAdapter({**SessionRiskActions(risk).registry(), **policy_registry(), **marketing_registry(),
+                                **ResourceActions(admission, budget).registry()}, config.guardrail_backend)
+         application.state.admission = admission
 diff --git a/app/repositories/intake_repository.py b/app/repositories/intake_repository.py
 index c6a6d51..ac3325a 100644
 --- a/app/repositories/intake_repository.py
@@ -83,6 +120,126 @@ index aed7193..305c7cb 100644
  
  
  @router.post("/{intake_id}/guidance", response_model=GuidanceResponse)
+diff --git a/app/security/budget_store.py b/app/security/budget_store.py
+index 22cdb39..2707f9d 100644
+--- a/app/security/budget_store.py
++++ b/app/security/budget_store.py
+@@ -1,34 +1,86 @@
++from collections.abc import Callable
+ from dataclasses import dataclass
++from datetime import date, datetime, timedelta, timezone
+ from decimal import Decimal
+ from threading import Lock
+ from uuid import uuid4
+ 
+ 
++KST = timezone(timedelta(hours=9))
++ZERO = Decimal(0)
++
++
+ @dataclass
+ class Reservation:
+     amount: Decimal
++    day: date
++    owner: str | None = None
+     state: str = "OPEN"
+-    charged: Decimal = Decimal(0)
++    charged: Decimal = ZERO
+ 
+ 
+ class BudgetStore:
+-    """Single-process USD ledger. Mutation has no await points, including cleanup."""
+-    def __init__(self, limit: Decimal):
++    """Single-process daily USD ledger for overall and per-owner reservations."""
++
++    def __init__(
++        self,
++        limit: Decimal,
++        owner_limit: Decimal | None = None,
++        clock: Callable[[], datetime] = lambda: datetime.now(KST),
++    ):
+         if not limit.is_finite() or limit < 0:
+             raise ValueError("invalid budget limit")
+-        self.limit, self.spent = limit, Decimal(0)
++        if owner_limit is not None and (not owner_limit.is_finite() or owner_limit < 0):
++            raise ValueError("invalid owner budget limit")
++        self.limit = limit
++        self.owner_limit = owner_limit
++        self._clock = clock
++        self._day: date | None = None
++        self._charged = ZERO
++        self._owner_charges: dict[str, Decimal] = {}
+         self.reservations: dict[str, Reservation] = {}
+         self._lock = Lock()
+ 
+-    def reserve(self, amount: Decimal) -> str | None:
++    def _current_day(self) -> date:
++        day = self._clock().astimezone(KST).date()
++        if day != self._day:
++            self._day = day
++            self._charged = ZERO
++            self._owner_charges.clear()
++            self.reservations = {key: row for key, row in self.reservations.items()
++                                 if row.state == "OPEN"}
++        return day
++
++    def _pending(self, day: date, owner: str | None = None) -> Decimal:
++        return sum((row.amount for row in self.reservations.values()
++                    if row.state == "OPEN" and row.day == day
++                    and (owner is None or row.owner == owner)), ZERO)
++
++    @property
++    def spent(self) -> Decimal:
++        """Charges settled for the current day, preserving the existing accessor."""
++        with self._lock:
++            self._current_day()
++            return self._charged
++
++    def spent_today(self, owner: str | None = None) -> Decimal:
++        with self._lock:
++            day = self._current_day()
++            charged = self._charged if owner is None else self._owner_charges.get(owner, ZERO)
++            return charged + self._pending(day, owner)
++
++    def reserve(self, amount: Decimal, owner: str | None = None) -> str | None:
+         if not amount.is_finite() or amount < 0:
+             raise ValueError("invalid reservation")
+         with self._lock:
+-            pending = sum((r.amount for r in self.reservations.values() if r.state == "OPEN"), Decimal(0))
+-            if self.spent + pending + amount > self.limit:
++            day = self._current_day()
++            if self._charged + self._pending(day) + amount > self.limit:
+                 return None
++            if self.owner_limit is not None and owner is not None:
++                if self._owner_charges.get(owner, ZERO) + self._pending(day, owner) + amount > self.owner_limit:
++                    return None
+             key = uuid4().hex
+-            self.reservations[key] = Reservation(amount)
++            self.reservations[key] = Reservation(amount, day, owner)
+             return key
+ 
+     def settle(self, key: str, state: str, actual: Decimal | None = None) -> bool:
+@@ -37,12 +89,16 @@ class BudgetStore:
+         if actual is not None and (not actual.is_finite() or actual < 0):
+             raise ValueError("invalid usage")
+         with self._lock:
+-            row = self.reservations[key]
+-            if row.state != "OPEN":
++            day = self._current_day()
++            row = self.reservations.get(key)
++            if row is None or row.state != "OPEN":
+                 return False
+             row.state = state
+-            row.charged = Decimal(0) if state == "RELEASED" else (actual if actual is not None else row.amount)
+-            self.spent += row.charged
++            row.charged = ZERO if state == "RELEASED" else (actual if actual is not None else row.amount)
++            if row.day == day:
++                self._charged += row.charged
++                if row.owner is not None and row.charged:
++                    self._owner_charges[row.owner] = self._owner_charges.get(row.owner, ZERO) + row.charged
+             # Bound retained receipts; OPEN reservations are never discarded.
+             if len(self.reservations) > 2000:
+                 for old in list(self.reservations):
 diff --git a/app/security/policy_actions.py b/app/security/policy_actions.py
 index c175952..2d61393 100644
 --- a/app/security/policy_actions.py
@@ -304,6 +461,19 @@ index 63d3b48..9f8ea59 100644
      # Ordinary personal-data patterns are transformed in the following mandatory
      # masking action. Never return the unmasked intermediate output.
      return TextDecision()
+diff --git a/app/security/resource_actions.py b/app/security/resource_actions.py
+index 74dfe1d..c32df8b 100644
+--- a/app/security/resource_actions.py
++++ b/app/security/resource_actions.py
+@@ -27,7 +27,7 @@ class ResourceActions:
+     def check_request_budget(self, source: Envelope, *, ticket: BudgetTicket) -> ActionDecision:
+         if ticket.reservation_id is not None:
+             raise SecurityError("BUDGET_ALREADY_RESERVED")
+-        ticket.reservation_id = self.budget.reserve(ticket.amount)
++        ticket.reservation_id = self.budget.reserve(ticket.amount, owner=source.context.session_id)
+         if ticket.reservation_id is None:
+             return ActionDecision(Decision.BLOCK, "COST_LIMIT_BLOCKED")
+         # The ticket belongs to the service before awaiting the rail. If NeMo is
 diff --git a/app/security/risk_store.py b/app/security/risk_store.py
 index 11a1cda..81c88be 100644
 --- a/app/security/risk_store.py
