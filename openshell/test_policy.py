@@ -3,6 +3,8 @@
 The policy is fixed when the sandbox is created, so a mistake here would ship silently.
 These checks fail the image build instead.
 """
+from hashlib import sha256
+import os
 from pathlib import Path
 import re
 import shutil
@@ -42,7 +44,46 @@ class SandboxPolicyTests(unittest.TestCase):
                          ("10001", "10001"))
 
 
+# Pinned so that the one-box default cannot change unnoticed. Line endings are normalized.
+DEFAULT_POLICY_SHA256 = "07fd610a0bc4fdd7dcf1c4925f4b0305a05b30acefaf1ff1f41669fe088ab084"
+
+
+def load(name):
+    return yaml.safe_load(Path(__file__).with_name(name).read_text(encoding="utf-8"))
+
+
+class TwoBoxPolicyTests(unittest.TestCase):
+    def test_web_and_ai_keep_landlock_and_uid(self):
+        for name in ("policy-web.yaml", "policy-ai.yaml"):
+            with self.subTest(name=name):
+                box = load(name)
+                self.assertEqual(box["landlock"], POLICY["landlock"])
+                self.assertEqual(box["process"], POLICY["process"])
+                self.assertEqual(box["network_policies"], {})
+
+    def test_web_and_ai_read_write_only_tmp(self):
+        for name in ("policy-web.yaml", "policy-ai.yaml"):
+            with self.subTest(name=name):
+                self.assertEqual(load(name)["filesystem_policy"], POLICY["filesystem_policy"])
+
+    def test_default_policy_unchanged(self):
+        text = Path(__file__).with_name("policy.yaml").read_text(encoding="utf-8")
+        self.assertEqual(sha256(text.encode("utf-8")).hexdigest(), DEFAULT_POLICY_SHA256)
+
+
 class StartAppSourceTests(unittest.TestCase):
+    @unittest.skipIf(shutil.which("sh") is None, "needs a POSIX shell")
+    def test_start_web_requires_ai_url(self):
+        dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
+        match = re.search(r"(?ms)<<'START_WEB' /opt/legal/start-web\n(.*?)^START_WEB$",
+                          dockerfile.read_text(encoding="utf-8"))
+        self.assertIsNotNone(match)
+        environment = {key: value for key, value in os.environ.items() if key != "LEGAL_AI_URL"}
+        for extra in ({}, {"LEGAL_AI_URL": ""}):
+            result = subprocess.run([shutil.which("sh")], input=match.group(1).encode("utf-8"),
+                                    env=environment | extra, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2, result.stderr.decode(errors="replace"))
+
     def test_start_app_real_model_sets_b_values(self):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
         source = dockerfile.read_text(encoding="utf-8")
@@ -75,6 +116,7 @@ def load_tests(loader, tests, pattern):
     # creates start-app. Run the source check in checkout discovery, not in
     # the policy-only Docker fixture where the launcher source is unavailable.
     suite = loader.loadTestsFromTestCase(SandboxPolicyTests)
+    suite.addTests(loader.loadTestsFromTestCase(TwoBoxPolicyTests))
     if Path(__file__).resolve().parent != Path("/tmp/sandbox-policy"):
         suite.addTests(loader.loadTestsFromTestCase(StartAppSourceTests))
     return suite

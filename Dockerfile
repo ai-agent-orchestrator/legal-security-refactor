@@ -54,7 +54,7 @@ FROM fastapi-build AS fastapi-test
 COPY --from=fastapi_source /tests/ ./tests/
 COPY --from=fastapi_source /packages/intake_guard/ ./packages/intake_guard/
 COPY --from=fastapi_source /scripts/ ./scripts/
-COPY openshell/policy.yaml openshell/test_policy.py /tmp/sandbox-policy/
+COPY openshell/policy.yaml openshell/policy-web.yaml openshell/policy-ai.yaml openshell/test_policy.py /tmp/sandbox-policy/
 # The patched app/security/policy_core.py has a mirror in packages/intake_guard; copy it there first.
 RUN UV_PROJECT_ENVIRONMENT=/tmp/test-venv uv sync --locked --no-install-project && \
     /tmp/test-venv/bin/python scripts/sync_intake_guard.py && \
@@ -115,6 +115,38 @@ kill "$intake" "$web" 2>/dev/null || true
 wait || true
 exit 1
 START_APP
+COPY --chmod=0555 <<'START_WEB' /opt/legal/start-web
+#!/bin/sh
+set -eu
+# Two-box layout (not the default): Spring only. The AI box address comes from the box environment.
+if [ "$#" -gt 0 ] || [ -z "${LEGAL_AI_URL:-}" ]; then
+    echo "usage: LEGAL_AI_URL=<ai box url> start-web" >&2
+    exit 2
+fi
+export HOME=/tmp
+cd /opt/legal
+JWT_SECRET="$(head -c 32 /dev/urandom | base64)" exec /opt/java/openjdk/bin/java \
+    -Djava.io.tmpdir=/tmp -Dserver.address=127.0.0.1 -Dserver.port=8080 \
+    -Dlegal.demo.admin-enabled=false -Dlegal.demo.accounts-enabled=false \
+    -Dspring.h2.console.enabled=false -Dspring.jpa.show-sql=false \
+    -Dmanagement.endpoints.web.exposure.include=health \
+    -Dmanagement.endpoint.health.show-details=never -Dsearch.enabled=false \
+    -Dlegal.guidance.base-url="$LEGAL_AI_URL" \
+    -Dguardrails.base-url=http://127.0.0.1:9 -Dllm.base-url=http://127.0.0.1:9 \
+    -jar /opt/legal/legal-web.jar
+START_WEB
+COPY --chmod=0555 <<'START_AI' /opt/legal/start-ai
+#!/bin/sh
+set -eu
+# Two-box layout (not the default): FastAPI only, on loopback unless AI_BIND says otherwise.
+if [ "$#" -gt 0 ]; then
+    echo "usage: start-ai" >&2
+    exit 2
+fi
+export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUARDRAIL_BACKEND=local
+cd /opt/legal/intake
+exec /opt/legal/venv/bin/python -m uvicorn app.main:app --host "${AI_BIND:-127.0.0.1}" --port 8000
+START_AI
 WORKDIR /opt/legal
 USER 10001:10001
 EXPOSE 8080

@@ -10,6 +10,10 @@
 # openshell sandbox create --name homework-legal --from homework-legal-app:submission --policy openshell/policy.yaml --cpu 2 --memory 2Gi --no-auto-providers --detach --no-tty -- /opt/legal/start-app
 # openshell forward start 127.0.0.1:8080 homework-legal -d
 #
+# Two-box layout (files only, not switched on; the default stays the one box above).
+# Use the same image with openshell/policy-web.yaml + /opt/legal/start-web (needs LEGAL_AI_URL) and
+# openshell/policy-ai.yaml + /opt/legal/start-ai (AI_BIND, default 127.0.0.1). Suggested web box: --cpu 1 --memory 1Gi.
+#
 # Synthetic data only. The upstream Spring app contains demo credentials.
 # curl -fsS http://127.0.0.1:8080/intake.html
 # curl -fsS http://127.0.0.1:8080/api/legal/procedures
