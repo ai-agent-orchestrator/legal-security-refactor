@@ -48,8 +48,16 @@ WORKDIR /opt/legal/intake
 COPY --from=fastapi_source /pyproject.toml /uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY --from=fastapi_source /app/ ./app/
-RUN /opt/legal/venv/bin/python -m compileall -q app && \
-    /opt/legal/venv/bin/python -c 'from app.main import app'
+COPY --from=fastapi_source /fixtures/rag/guides.json ./fixtures/rag/guides.json
+COPY --from=fastapi_source /fixtures/rag/guides/ ./fixtures/rag/guides/
+COPY integrations/legal_rag.py ./app/services/legal_rag.py
+COPY integrations/legal_rag.patch integrations/test_legal_rag.py /tmp/legal-rag/
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends patch && \
+    rm -rf /var/lib/apt/lists/* && \
+    patch --batch --forward --fuzz=0 -p1 < /tmp/legal-rag/legal_rag.patch && \
+    /opt/legal/venv/bin/python -m compileall -q app && \
+    /opt/legal/venv/bin/python -m unittest discover -s /tmp/legal-rag -p 'test_legal_rag.py'
 
 FROM python:3.14-slim-bookworm AS legal-intake
 RUN apt-get update && \

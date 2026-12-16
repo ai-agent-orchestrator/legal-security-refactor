@@ -1,0 +1,60 @@
+import json
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.main import create_app
+from app.services.legal_rag import collect_evidence, has_unauthorized_reference, reflect_answer
+
+
+class LegalRagTests(unittest.TestCase):
+    def test_reference_policy_is_applied_without_network(self):
+        for reference in ("https://example.com", "127.0.0.1", "[::1]", "records.internal"):
+            with self.subTest(reference=reference):
+                self.assertTrue(has_unauthorized_reference(f"참조 문서 {reference}"))
+        self.assertFalse(has_unauthorized_reference("2026.12.16 계약서를 검토합니다."))
+
+    def test_keyword_rewrite_finds_synthetic_guide_by_case_type(self):
+        evidence = collect_evidence("CIVIL", "전세금")
+        self.assertTrue(evidence)
+        self.assertEqual(evidence[0].guide_id, "G02")
+        self.assertEqual(evidence[0].source_version, "synthetic-1")
+        self.assertEqual(collect_evidence("CRIMINAL", "전세금"), ())
+
+    def test_reflection_rejects_unretrieved_citations(self):
+        evidence = collect_evidence("CIVIL", "전세금")
+        self.assertNotIn("[G99]", reflect_answer("보증금 준비 [G99]", evidence))
+        self.assertIn("[G02]", reflect_answer("계약서를 준비하세요.", evidence))
+
+    def test_existing_routes_search_without_exposing_raw_personal_data(self):
+        app = create_app(Settings(fake_llm=True))
+        with TestClient(app) as client:
+            ask = AsyncMock(return_value="계약서를 준비하세요. [G02]")
+            with patch.object(app.state.llm_client, "ask", ask):
+                registered = client.post("/api/intakes", json={
+                    "clientName": "합성 의뢰인", "caseType": "CIVIL",
+                    "coreStatement": "전세금 문의. 연락처 010-9876-5432.",
+                })
+                self.assertEqual(registered.status_code, 201)
+                intake_id = registered.json()["intakeId"]
+                response = client.post(f"/api/intakes/{intake_id}/guidance")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(set(response.json()), {"intakeId", "answer", "model"})
+            self.assertIn("검색한 참고자료", response.json()["answer"])
+            ask.assert_awaited_once()
+            prompt = ask.await_args.args[1]
+            self.assertNotIn("010-9876-5432", prompt)
+            self.assertEqual(json.loads(prompt)["references"][0]["documentId"], "G02")
+
+    def test_reference_is_blocked_on_existing_intake_route(self):
+        app = create_app(Settings(fake_llm=True))
+        with TestClient(app) as client:
+            response = client.post("/api/intakes", json={
+                "clientName": "합성 의뢰인", "caseType": "CIVIL",
+                "coreStatement": "계약서 참고 주소 https://example.com",
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["blocked"])
+        self.assertEqual(response.json()["reasonCode"], "BLOCKED_UNAUTHORIZED_REFERENCE")
