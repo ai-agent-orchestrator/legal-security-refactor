@@ -83,7 +83,9 @@ class DailyBudgetTest(unittest.TestCase):
 
 class BudgetResponseTest(unittest.TestCase):
     def test_api_returns_budget_message(self):
-        settings = Settings(_env_file=None, fake_llm=True, guardrail_backend="local")
+        # Exercise the daily budget in isolation from the shorter rate window.
+        settings = Settings(_env_file=None, fake_llm=True, fake_llm_delay_seconds=0,
+                            guardrail_backend="local", request_rate_per_minute=30)
         with TestClient(create_app(settings), headers={"X-Session-ID": "budget-owner"}) as client:
             intake = client.post("/api/intakes", json={
                 "clientName": "합성 의뢰인",

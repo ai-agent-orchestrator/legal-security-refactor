@@ -13,7 +13,7 @@ index 39f716d..7a762eb 100644
  
      async def close(self) -> None:
 diff --git a/app/core/config.py b/app/core/config.py
-index 8a45e17..64fec7d 100644
+index 8a45e17..fb3b524 100644
 --- a/app/core/config.py
 +++ b/app/core/config.py
 @@ -20,7 +20,7 @@ class Settings(BaseSettings):
@@ -25,19 +25,30 @@ index 8a45e17..64fec7d 100644
      risk_max_sessions: int = Field(default=1000, ge=1)
      risk_block_threshold: int = Field(default=3, ge=1)
      generation_concurrent: int = Field(default=2, ge=1)
-@@ -28,6 +28,7 @@ class Settings(BaseSettings):
+@@ -28,6 +28,8 @@ class Settings(BaseSettings):
      generation_wait_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
      generation_timeout_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
      budget_limit_usd: Decimal = Field(default=Decimal("1.00"), ge=0, allow_inf_nan=False)
 +    budget_owner_daily_limit_usd: Decimal = Field(default=Decimal("0.20"), ge=0, allow_inf_nan=False)
++    request_rate_per_minute: int = Field(default=10, ge=1)
      generation_reservation_usd: Decimal = Field(default=Decimal("0.01"), gt=0, allow_inf_nan=False)
      # Operator-configured prices; no price or billing accuracy is inferred.
      input_usd_per_million_tokens: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
 diff --git a/app/core/exceptions.py b/app/core/exceptions.py
-index 45cc44c..a63c9a5 100644
+index 45cc44c..d6678d8 100644
 --- a/app/core/exceptions.py
 +++ b/app/core/exceptions.py
-@@ -43,9 +43,14 @@ def register_exception_handlers(app: FastAPI) -> None:
+@@ -37,15 +37,24 @@ def register_exception_handlers(app: FastAPI) -> None:
+ 
+     @app.exception_handler(SecurityError)
+     async def handle_security(_: Request, exc: SecurityError):
++        if exc.code == "RATE_LIMITED":
++            return JSONResponse(status_code=exc.status, headers={"Retry-After": "60"}, content={
++                "code": exc.code, "description": "요청이 많아요. 1분 뒤에 다시 시도해 주세요.",
++            })
+         return JSONResponse(status_code=exc.status, content={
+             "code": exc.code, "description": "보안 검사를 완료하지 못했습니다.",
+         })
  
      @app.exception_handler(PolicyBlocked)
      async def handle_policy(_: Request, exc: PolicyBlocked):
@@ -55,18 +66,30 @@ index 45cc44c..a63c9a5 100644
  
      @app.exception_handler(IntakeNotFoundError)
 diff --git a/app/main.py b/app/main.py
-index ca10837..16d5b68 100644
+index ca10837..4e8451a 100644
 --- a/app/main.py
 +++ b/app/main.py
-@@ -28,7 +28,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -17,6 +17,7 @@ from app.security.marketing_actions import marketing_registry
+ from app.security.resource_actions import ResourceActions
+ from app.security.admission import AdmissionManager
+ from app.security.budget_store import BudgetStore
++from app.security.rate_store import RateStore
+ from app.services.paid_call_service import PaidCallService
+ from app.marketing.board_core import BoardStore
+ 
+@@ -28,9 +29,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
          risk = RiskStore(config.risk_ttl_seconds, config.risk_max_sessions, config.risk_block_threshold)
          admission = AdmissionManager(config.generation_concurrent, config.generation_waiters,
                                       config.generation_wait_seconds)
 -        budget = BudgetStore(config.budget_limit_usd)
 +        budget = BudgetStore(config.budget_limit_usd, config.budget_owner_daily_limit_usd)
++        rate = RateStore(config.request_rate_per_minute)
          adapter = NemoAdapter({**SessionRiskActions(risk).registry(), **policy_registry(), **marketing_registry(),
-                                **ResourceActions(admission, budget).registry()}, config.guardrail_backend)
+-                               **ResourceActions(admission, budget).registry()}, config.guardrail_backend)
++                               **ResourceActions(admission, budget, rate).registry()}, config.guardrail_backend)
          application.state.admission = admission
+         application.state.budget_store = budget
+         application.state.paid_calls = PaidCallService(adapter, admission, budget,
 diff --git a/app/repositories/intake_repository.py b/app/repositories/intake_repository.py
 index c6a6d51..ac3325a 100644
 --- a/app/repositories/intake_repository.py
@@ -461,11 +484,76 @@ index 63d3b48..9f8ea59 100644
      # Ordinary personal-data patterns are transformed in the following mandatory
      # masking action. Never return the unmasked intermediate output.
      return TextDecision()
+diff --git a/app/security/rate_store.py b/app/security/rate_store.py
+new file mode 100644
+index 0000000..f6509cd
+--- /dev/null
++++ b/app/security/rate_store.py
+@@ -0,0 +1,35 @@
++from collections import deque
++from collections.abc import Callable
++from threading import Lock
++import time
++
++from app.security.decisions import SecurityError
++
++
++class RateStore:
++    def __init__(self, per_minute: int, capacity: int = 1000, clock: Callable[[], float] = time.monotonic):
++        if per_minute < 1 or capacity < 1:
++            raise ValueError("rate and capacity must be positive")
++        self._per_minute = per_minute
++        self._capacity = capacity
++        self._clock = clock
++        self._windows: dict[str, deque[float]] = {}
++        self._lock = Lock()
++
++    def hit(self, owner: str) -> bool:
++        with self._lock:
++            now = self._clock()
++            cutoff = now - 60
++            window = self._windows.get(owner)
++            if window is None:
++                if len(self._windows) >= self._capacity:
++                    self._windows = {key: hits for key, hits in self._windows.items() if hits[-1] > cutoff}
++                if len(self._windows) >= self._capacity:
++                    raise SecurityError("RATE_STORE_CAPACITY_EXCEEDED", 503)
++                window = self._windows[owner] = deque()
++            while window and window[0] <= cutoff:
++                window.popleft()
++            if len(window) >= self._per_minute:
++                return False
++            window.append(now)
++            return True
 diff --git a/app/security/resource_actions.py b/app/security/resource_actions.py
-index 74dfe1d..c32df8b 100644
+index 74dfe1d..9a75527 100644
 --- a/app/security/resource_actions.py
 +++ b/app/security/resource_actions.py
-@@ -27,7 +27,7 @@ class ResourceActions:
+@@ -6,6 +6,7 @@ from app.security.admission import AdmissionManager
+ from app.security.budget_store import BudgetStore
+ from app.security.context import Envelope
+ from app.security.decisions import ActionDecision, Decision, SecurityError
++from app.security.rate_store import RateStore
+ 
+ 
+ @dataclass
+@@ -15,8 +16,14 @@ class BudgetTicket:
+ 
+ 
+ class ResourceActions:
+-    def __init__(self, admission: AdmissionManager, budget: BudgetStore):
++    def __init__(self, admission: AdmissionManager, budget: BudgetStore, rate: RateStore | None = None):
+         self.admission, self.budget = admission, budget
++        self.rate = rate
++
++    def check_request_rate(self, source: Envelope) -> ActionDecision:
++        if self.rate is not None and not self.rate.hit(source.context.session_id):
++            return ActionDecision(Decision.BLOCK, "RATE_LIMITED")
++        return ActionDecision()
+ 
+     def check_generation_admission(self, source: Envelope) -> ActionDecision:
+         # The service calls this inside the manager's lease, never instead of it.
+@@ -27,7 +34,7 @@ class ResourceActions:
      def check_request_budget(self, source: Envelope, *, ticket: BudgetTicket) -> ActionDecision:
          if ticket.reservation_id is not None:
              raise SecurityError("BUDGET_ALREADY_RESERVED")
@@ -474,6 +562,13 @@ index 74dfe1d..c32df8b 100644
          if ticket.reservation_id is None:
              return ActionDecision(Decision.BLOCK, "COST_LIMIT_BLOCKED")
          # The ticket belongs to the service before awaiting the rail. If NeMo is
+@@ -36,4 +43,5 @@ class ResourceActions:
+ 
+     def registry(self):
+         return {"check_generation_admission": self.check_generation_admission,
+-                "check_request_budget": self.check_request_budget}
++                "check_request_budget": self.check_request_budget,
++                "check_request_rate": self.check_request_rate}
 diff --git a/app/security/risk_store.py b/app/security/risk_store.py
 index 11a1cda..81c88be 100644
 --- a/app/security/risk_store.py
@@ -699,3 +794,17 @@ index 95d0625..8d9491a 100644
          # Also cover snapshots inserted before this masking policy was deployed.
          return IntakeResponse(**from_thread.run(self._publish, fields))
  
+diff --git a/app/services/paid_call_service.py b/app/services/paid_call_service.py
+index 38a7d8f..2166a78 100644
+--- a/app/services/paid_call_service.py
++++ b/app/services/paid_call_service.py
+@@ -17,6 +17,9 @@ class PaidCallService:
+         self.reservation_usd, self.timeout = reservation_usd, timeout
+ 
+     async def call(self, source: Envelope, client, instructions: str) -> str:
++        rate = await self.adapter.check("check_request_rate", source)
++        if rate.decision.decision == Decision.BLOCK:
++            raise SecurityError("RATE_LIMITED", 429)
+         amount = self.reservation_usd
+         estimate = getattr(client, "reservation_estimate", None)
+         if callable(estimate):

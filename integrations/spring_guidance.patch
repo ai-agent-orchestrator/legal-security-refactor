@@ -101,16 +101,17 @@ index ee4977d..a86b02c 100644
      @Bean
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 new file mode 100644
-index 0000000..5b3c8ce
+index 0000000..63d167e
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,115 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import org.springframework.beans.factory.annotation.Value;
 +import org.springframework.http.MediaType;
 +import org.springframework.http.client.JdkClientHttpRequestFactory;
 +import org.springframework.stereotype.Component;
++import org.springframework.web.client.HttpClientErrorException;
 +import org.springframework.web.client.RestClient;
 +
 +import java.net.http.HttpClient;
@@ -129,6 +130,7 @@ index 0000000..5b3c8ce
 +    static final int MAX_STATEMENT = 100;
 +    /** Shown above the rule-based text when the AI guidance was asked for and did not come back. */
 +    static final String FALLBACK_NOTICE = "AI 안내를 불러오지 못해 기본 안내를 보여 드려요.";
++    static final String RATE_LIMIT_NOTICE = "요청이 많아요. 1분 뒤에 다시 시도해 주세요.";
 +
 +    private final RestClient restClient;
 +
@@ -182,6 +184,8 @@ index 0000000..5b3c8ce
 +                    .retrieve()
 +                    .body(FastApiReply.class);
 +            return answer(guidance);
++        } catch (HttpClientErrorException.TooManyRequests exception) {
++            return Optional.of(RATE_LIMIT_NOTICE);
 +        } catch (RuntimeException exception) {
 +            return Optional.empty();
 +        }
@@ -777,10 +781,10 @@ index 0000000..e5f3ca0
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
 new file mode 100644
-index 0000000..32d1c77
+index 0000000..cd7b212
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,105 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import com.sun.net.httpserver.HttpServer;
@@ -831,6 +835,14 @@ index 0000000..32d1c77
 +    }
 +
 +    @Test
++    void rate_limited_reply_shows_notice_not_fallback() throws IOException {
++        start("{\"intakeId\":7}", "{}", 429);
++        assertThat(client(url()).guide("CIVIL", "보증금", null, "user"))
++                .contains("요청이 많아요. 1분 뒤에 다시 시도해 주세요.");
++        assertThat(calls).hasSize(2);
++    }
++
++    @Test
 +    void fallsBackWhenTheServiceIsOffOrFails() throws IOException {
 +        assertThat(client("").guide("CIVIL", "보증금", null, "user")).isEmpty();
 +        assertThat(client("").enabled()).isFalse();
@@ -848,6 +860,10 @@ index 0000000..32d1c77
 +    }
 +
 +    private void start(String intakeReply, String guidanceReply) throws IOException {
++        start(intakeReply, guidanceReply, 200);
++    }
++
++    private void start(String intakeReply, String guidanceReply, int guidanceStatus) throws IOException {
 +        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
 +        server.createContext("/", exchange -> {
 +            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -855,10 +871,11 @@ index 0000000..32d1c77
 +            calls.add(exchange.getRequestMethod() + " " + path + " " + body
 +                    + " X-Session-ID=" + exchange.getRequestHeaders().getFirst("X-Session-ID")
 +                    + " Upgrade=" + exchange.getRequestHeaders().getFirst("Upgrade"));
-+            String reply = path.endsWith("/guidance") ? guidanceReply : intakeReply;
++            boolean guidance = path.endsWith("/guidance");
++            String reply = guidance ? guidanceReply : intakeReply;
 +            byte[] bytes = (reply == null ? "{}" : reply).getBytes(StandardCharsets.UTF_8);
 +            exchange.getResponseHeaders().add("Content-Type", "application/json");
-+            exchange.sendResponseHeaders(reply == null ? 500 : 200, bytes.length);
++            exchange.sendResponseHeaders(reply == null ? 500 : guidance ? guidanceStatus : 200, bytes.length);
 +            exchange.getResponseBody().write(bytes);
 +            exchange.close();
 +        });
