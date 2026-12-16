@@ -4,6 +4,9 @@ The policy is fixed when the sandbox is created, so a mistake here would ship si
 These checks fail the image build instead.
 """
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import unittest
 
 import yaml
@@ -37,6 +40,44 @@ class SandboxPolicyTests(unittest.TestCase):
         self.assertEqual(POLICY["landlock"]["compatibility"], "hard_requirement")
         self.assertEqual((POLICY["process"]["run_as_user"], POLICY["process"]["run_as_group"]),
                          ("10001", "10001"))
+
+
+class StartAppSourceTests(unittest.TestCase):
+    def test_start_app_real_model_sets_b_values(self):
+        dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
+        source = dockerfile.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^COPY[^\n]*<<'START_APP' /opt/legal/start-app\n(.*?)^START_APP$", source)
+        self.assertIsNotNone(match, "Dockerfile must contain the start-app heredoc")
+        script = match.group(1)
+        shell = shutil.which("sh")
+        if shell is not None:
+            result = subprocess.run([shell, "-n"], input=script.encode("utf-8"),
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        # Source assertions also run on Windows without a POSIX shell.
+        setup = script.split(" -m uvicorn ", 1)[0]
+        self.assertIn("--real-model", setup)
+        self.assertRegex(setup, r"\bexit\s+2\b")
+        self.assertRegex(setup, r"\bFAKE_LLM=true\b")
+        for assignment in (
+            "FAKE_LLM=false", "OPENAI_BASE_URL=https://inference.local/v1",
+            "GENERATION_CONCURRENT=4", "GENERATION_WAITERS=8", "GENERATION_WAIT_SECONDS=8",
+            "OPENAI_TIMEOUT_SECONDS=15", "GENERATION_TIMEOUT_SECONDS=18",
+        ):
+            with self.subTest(assignment=assignment):
+                self.assertRegex(setup, re.escape(assignment) + r"(?=[\s'\";]|$)")
+        self.assertIn("28000", setup)
+        self.assertIn("-Dlegal.guidance.timeout-ms=", script)
+
+
+def load_tests(loader, tests, pattern):
+    # fastapi-test copies only policy.yaml and this module, before legal-app
+    # creates start-app. Run the source check in checkout discovery, not in
+    # the policy-only Docker fixture where the launcher source is unavailable.
+    suite = loader.loadTestsFromTestCase(SandboxPolicyTests)
+    if Path(__file__).resolve().parent != Path("/tmp/sandbox-policy"):
+        suite.addTests(loader.loadTestsFromTestCase(StartAppSourceTests))
+    return suite
 
 
 if __name__ == "__main__":

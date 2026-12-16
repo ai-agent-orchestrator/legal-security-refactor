@@ -80,6 +80,18 @@ COPY --chmod=0555 <<'START_APP' /opt/legal/start-app
 set -eu
 # OpenShell may not pass image ENV to the process, so every hardening setting is fixed here.
 export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUARDRAIL_BACKEND=local
+# "--real-model" is the only accepted argument. Prices and the key come from the box environment.
+guidance_timeout=
+if [ "$#" -gt 0 ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != "--real-model" ]; then
+        echo "usage: start-app [--real-model]" >&2
+        exit 2
+    fi
+    export FAKE_LLM=false OPENAI_BASE_URL=https://inference.local/v1
+    export GENERATION_CONCURRENT=4 GENERATION_WAITERS=8 GENERATION_WAIT_SECONDS=8
+    export OPENAI_TIMEOUT_SECONDS=15 GENERATION_TIMEOUT_SECONDS=18
+    guidance_timeout=-Dlegal.guidance.timeout-ms=28000
+fi
 cd /opt/legal/intake
 /opt/legal/venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
 intake=$!
@@ -92,7 +104,7 @@ JWT_SECRET="$(head -c 32 /dev/urandom | base64)" /opt/java/openjdk/bin/java \
     -Dspring.h2.console.enabled=false -Dspring.jpa.show-sql=false \
     -Dmanagement.endpoints.web.exposure.include=health \
     -Dmanagement.endpoint.health.show-details=never -Dsearch.enabled=false \
-    -Dlegal.guidance.base-url=http://127.0.0.1:8000 \
+    -Dlegal.guidance.base-url=http://127.0.0.1:8000 ${guidance_timeout:+"$guidance_timeout"} \
     -Dguardrails.base-url=http://127.0.0.1:9 -Dllm.base-url=http://127.0.0.1:9 \
     -jar /opt/legal/legal-web.jar &
 web=$!
