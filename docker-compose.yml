@@ -1,0 +1,42 @@
+# Build in the Docker engine used by the active local OpenShell gateway.
+# Use Linux or a qualified WSL2 Linux environment with Docker Compose and Landlock ABI >= 3.
+#
+# docker compose --profile image-build config --quiet
+# docker compose --profile image-build build
+#
+# OpenShell CLI and gateway v0.1.12. Start the local gateway before using these commands.
+# openshell sandbox create --name homework-legal-web --from homework-legal-web:submission --policy openshell/policy.yaml --detach --no-tty -- /opt/legal/start-spring
+# openshell sandbox create --name homework-legal-intake --from homework-legal-intake:submission --policy openshell/policy.yaml --detach --no-tty -- /opt/legal/venv/bin/python -m uvicorn app.main:app --app-dir /opt/legal/intake --host 127.0.0.1 --port 8000
+# openshell forward start 127.0.0.1:8080 homework-legal-web -d
+# openshell forward start 127.0.0.1:8000 homework-legal-intake -d
+#
+# Synthetic data only. The upstream Spring app contains demo credentials.
+# curl -fsS http://127.0.0.1:8080/intake.html
+# curl -fsS http://127.0.0.1:8080/api/legal/procedures
+# curl -fsS http://127.0.0.1:8000/health
+# openshell policy get homework-legal-web
+# openshell policy get homework-legal-intake
+
+services:
+  legal-web:
+    image: homework-legal-web:submission
+    profiles: [image-build]
+    build:
+      context: .
+      target: legal-web
+      additional_contexts:
+        legal_source: https://github.com/ai-agent-orchestrator/legal-ai-intake-system.git#6c0be1a36fe94fe52cadfbe8043020173624253a
+    # Refuse to run the app through Compose. OpenShell owns execution and port forwarding.
+    entrypoint: ["/bin/false"]
+    network_mode: none
+
+  legal-intake:
+    image: homework-legal-intake:submission
+    profiles: [image-build]
+    build:
+      context: .
+      target: legal-intake
+      additional_contexts:
+        fastapi_source: https://github.com/ai-agent-orchestrator/legal-intake-fastapi-lab.git#c351a6511a6a020919702ec5995c1f65c18386bf
+    entrypoint: ["/bin/false"]
+    network_mode: none
