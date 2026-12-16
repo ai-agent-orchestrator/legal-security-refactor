@@ -1,0 +1,16 @@
+name: Verify Legal Intake build
+on:
+  push:
+    branches: [codex/verify-agentic-rag]
+permissions:
+  contents: read
+jobs:
+  image-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate Compose configuration
+        run: docker compose --profile image-build config --quiet
+      - name: Build React, Spring and the FastAPI integration
+        run: docker compose --profile image-build build
