@@ -14,6 +14,8 @@
 | 7 | 공부자료 | [AI 보안 스터디 가이드](docs/SECURITY_STUDY_GUIDE.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_STUDY_GUIDE.md) | 2026-12-16 | 강사 시점 공부 노트. 재설계 보안 흐름도(간단한 한 장, 전체, 부분 확대), 리팩토링 이유와 방법 요약표, 항목별 자세한 설명 |
 <!-- docs:end -->
 
+<img width="440" height="440" alt="judge-penguin-samo" src="https://github.com/user-attachments/assets/bc113e19-7f2b-4bcf-9f54-0314a36a30c0" />
+
 <!-- PROJECT_EVOLUTION:START -->
 ## 적용 개발 원칙과 프로젝트 발전 순서
 
