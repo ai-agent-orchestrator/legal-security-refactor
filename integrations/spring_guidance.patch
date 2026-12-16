@@ -41,10 +41,10 @@ index ee4977d..1bc8d3b 100644
      @Bean
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 new file mode 100644
-index 0000000..d0c3a26
+index 0000000..5b3c8ce
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,111 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import org.springframework.beans.factory.annotation.Value;
@@ -67,24 +67,33 @@ index 0000000..d0c3a26
 +public class FastApiGuidanceClient {
 +
 +    static final int MAX_STATEMENT = 100;
++    /** Shown above the rule-based text when the AI guidance was asked for and did not come back. */
++    static final String FALLBACK_NOTICE = "AI 안내를 불러오지 못해 기본 안내를 보여 드려요.";
 +
 +    private final RestClient restClient;
 +
 +    public FastApiGuidanceClient(
 +            RestClient.Builder builder,
 +            @Value("${legal.guidance.base-url:}") String baseUrl,
-+            @Value("${legal.guidance.timeout-ms:15000}") long timeoutMs
++            @Value("${legal.guidance.timeout-ms:35000}") long timeoutMs
 +    ) {
 +        if (baseUrl == null || baseUrl.isBlank()) {
 +            this.restClient = null;
 +            return;
 +        }
 +        // HTTP/1.1 only: the JDK client's default h2c upgrade is rejected by uvicorn.
++        // FastAPI waits up to 30 seconds for the model, so Spring waits 35: otherwise Spring gives up first,
++        // the user sees the fallback, and FastAPI keeps generating and spending. Loopback connects fast.
 +        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
 +                .version(HttpClient.Version.HTTP_1_1)
-+                .connectTimeout(Duration.ofMillis(timeoutMs)).build());
++                .connectTimeout(Duration.ofMillis(Math.min(timeoutMs, 2000))).build());
 +        factory.setReadTimeout(Duration.ofMillis(timeoutMs));
 +        this.restClient = builder.clone().baseUrl(baseUrl).requestFactory(factory).build();
++    }
++
++    /** True when a FastAPI address is set, so an empty answer means the AI guidance failed. */
++    public boolean enabled() {
++        return restClient != null;
 +    }
 +
 +    public Optional<String> guide(String caseType, String maskedStatement, String desiredNextStep, String username) {
@@ -148,7 +157,7 @@ index 0000000..d0c3a26
 +    }
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
-index 627a31a..3e830a5 100644
+index 627a31a..f41f8e2 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
 @@ -1,6 +1,8 @@
@@ -174,19 +183,25 @@ index 627a31a..3e830a5 100644
      }
  
      public MinimalLegalIntakeResponse analyze(MinimalLegalIntakeRequest request) {
-@@ -34,12 +39,19 @@ public class MinimalLegalIntakeService {
+@@ -34,12 +39,25 @@ public class MinimalLegalIntakeService {
                  checkedFacts,
                  documents,
                  blankToDefault(request.desiredNextStep(), "UNSPECIFIED"),
 -                clientGuideMessage(caseType, disputeArea),
 +                guidanceClient.guide(caseType, privacyOutputGuardService.mask(request.coreFact()).content(),
 +                                request.desiredNextStep(), currentUsername())
-+                        .orElseGet(() -> clientGuideMessage(caseType, disputeArea)),
++                        .orElseGet(() -> fallbackGuide(caseType, disputeArea)),
                  "개인정보 보호를 위해 이름, 전화번호, 주민등록번호, 계좌번호 등은 답변에 그대로 표시하지 않습니다.",
                  "위험 요청은 Fixed Guard에서, 반복 위험 행동은 Dynamic Guard에서, 긴 입력은 Cost Control에서 LLM 호출 전에 통제됩니다."
          );
      }
  
++    /** Says why the user sees the rule-based text when the AI guidance was asked for and failed. */
++    private String fallbackGuide(String caseType, String disputeArea) {
++        String guide = clientGuideMessage(caseType, disputeArea);
++        return guidanceClient.enabled() ? FastApiGuidanceClient.FALLBACK_NOTICE + " " + guide : guide;
++    }
++
 +    private String currentUsername() {
 +        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
 +        return authentication == null ? null : authentication.getName();
@@ -249,10 +264,10 @@ index 0000000..e5f3ca0
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
 new file mode 100644
-index 0000000..b033174
+index 0000000..32d1c77
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,92 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import com.sun.net.httpserver.HttpServer;
@@ -305,8 +320,10 @@ index 0000000..b033174
 +    @Test
 +    void fallsBackWhenTheServiceIsOffOrFails() throws IOException {
 +        assertThat(client("").guide("CIVIL", "보증금", null, "user")).isEmpty();
++        assertThat(client("").enabled()).isFalse();
 +        start(null, null);
 +        assertThat(client(url()).guide("CIVIL", "보증금", null, "user")).isEmpty();
++        assertThat(client(url()).enabled()).isTrue();
 +    }
 +
 +    @Test

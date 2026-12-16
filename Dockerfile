@@ -38,13 +38,13 @@ COPY --from=fastapi_source /fixtures/rag/guides/ ./fixtures/rag/guides/
 COPY integrations/legal_rag.py ./app/services/legal_rag.py
 COPY integrations/reference_policy.py ./app/security/reference_policy.py
 COPY integrations/legal_ontology.json ./fixtures/rag/ontology.json
-COPY integrations/legal_rag.patch integrations/test_legal_rag.py /tmp/legal-rag/
+COPY integrations/legal_rag.patch integrations/test_legal_rag.py integrations/test_policy_tuning.py /tmp/legal-rag/
 RUN apt-get update && \
     apt-get install -y --no-install-recommends patch && \
     rm -rf /var/lib/apt/lists/* && \
     patch --batch --forward --fuzz=0 -p1 < /tmp/legal-rag/legal_rag.patch && \
     /opt/legal/venv/bin/python -m compileall -q app && \
-    /opt/legal/venv/bin/python -m unittest discover -s /tmp/legal-rag -p 'test_legal_rag.py'
+    /opt/legal/venv/bin/python -m unittest discover -s /tmp/legal-rag -p 'test_*.py'
 
 # Run the upstream FastAPI suite on the patched app, so a regression in an existing route fails the build.
 # Real NeMo rails and the separate app/rag stack need packages that the submission does not ship.
@@ -53,7 +53,9 @@ COPY --from=fastapi_source /tests/ ./tests/
 COPY --from=fastapi_source /packages/intake_guard/ ./packages/intake_guard/
 COPY --from=fastapi_source /scripts/ ./scripts/
 COPY openshell/policy.yaml openshell/test_policy.py /tmp/sandbox-policy/
+# The patched app/security/policy_core.py has a mirror in packages/intake_guard; copy it there first.
 RUN UV_PROJECT_ENVIRONMENT=/tmp/test-venv uv sync --locked --no-install-project && \
+    /tmp/test-venv/bin/python scripts/sync_intake_guard.py && \
     uv pip install --python /tmp/test-venv/bin/python ./packages/intake_guard && \
     /tmp/test-venv/bin/python -m unittest discover -s /tmp/sandbox-policy -p 'test_policy.py' && \
     /tmp/test-venv/bin/python -m pytest -q -p no:cacheprovider -m "not nemo" \
