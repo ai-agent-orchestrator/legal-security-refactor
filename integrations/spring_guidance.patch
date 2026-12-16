@@ -1,8 +1,46 @@
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
-index ee4977d..1bc8d3b 100644
+index ee4977d..d7c6073 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
 +++ b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
-@@ -130,7 +130,6 @@ public class SecurityConfig {
+@@ -1,10 +1,13 @@
+ package com.ohgiraffers.handlermethod.config;
+ 
++import com.ohgiraffers.handlermethod.member.LegalMemberRepository;
++import com.ohgiraffers.handlermethod.member.MemberUserDetailsService;
+ import com.ohgiraffers.handlermethod.support.SecurityMetricRecorder;
+ import com.ohgiraffers.handlermethod.security.JwtAuthenticationFilter;
+ import com.ohgiraffers.handlermethod.security.JwtJsonAccessDeniedHandler;
+ import com.ohgiraffers.handlermethod.security.JwtJsonAuthenticationEntryPoint;
+ import com.ohgiraffers.handlermethod.security.JwtTokenProvider;
++import org.springframework.beans.factory.annotation.Value;
+ import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
+ import org.springframework.context.annotation.Bean;
+ import org.springframework.context.annotation.Configuration;
+@@ -12,9 +15,8 @@ import org.springframework.core.annotation.Order;
+ import org.springframework.http.HttpMethod;
+ import org.springframework.security.config.Customizer;
+ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+-import org.springframework.security.core.userdetails.User;
+-import org.springframework.security.core.userdetails.UserDetails;
+-import org.springframework.security.provisioning.InMemoryUserDetailsManager;
++import org.springframework.security.core.userdetails.UserDetailsService;
++import org.springframework.security.crypto.password.PasswordEncoder;
+ import org.springframework.security.web.SecurityFilterChain;
+ import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+@@ -29,9 +31,10 @@ public class SecurityConfig {
+      * Actuator endpoints are handled by actuatorSecurity (ADMIN Basic) and are not listed here.
+      */
+ 
+-    /** Anonymous POST: login, guest classification (screen 02) and anonymous funnel events (validated per session). */
++    /** Anonymous POST: signup, login, guest classification and anonymous funnel events. */
+     static final String[] PUBLIC_POST_APIS = {
+             "/api/auth/login",
++            "/api/auth/signup",
+             "/api/intakes/classify-preview",
+             "/api/intake-events"
+     };
+@@ -130,7 +133,6 @@ public class SecurityConfig {
                          .requestMatchers(AUTHENTICATED_APIS).authenticated()
                          // Default deny: a new /api endpoint stays closed until it is listed above.
                          .requestMatchers("/api/**").denyAll()
@@ -10,7 +48,7 @@ index ee4977d..1bc8d3b 100644
                          .anyRequest().permitAll())
                  .csrf(csrf -> csrf.disable())
                  .headers(headers -> headers.frameOptions(frameOptions -> frameOptions.sameOrigin()))
-@@ -142,8 +141,14 @@ public class SecurityConfig {
+@@ -142,21 +144,14 @@ public class SecurityConfig {
                  .build();
      }
  
@@ -20,22 +58,22 @@ index ee4977d..1bc8d3b 100644
 +     */
      @Bean
 -    InMemoryUserDetailsManager users(org.springframework.security.crypto.password.PasswordEncoder passwordEncoder) {
-+    InMemoryUserDetailsManager users(org.springframework.security.crypto.password.PasswordEncoder passwordEncoder,
-+                                     @org.springframework.beans.factory.annotation.Value("${legal.demo.admin-enabled:true}")
-+                                     boolean adminEnabled) {
-         UserDetails admin = User.withUsername("admin")
-                 .password(passwordEncoder.encode("admin123"))
-                 .roles("ADMIN")
-@@ -156,7 +161,11 @@ public class SecurityConfig {
-         UserDetails lawyer = User.withUsername("lawyer").password(passwordEncoder.encode("lawyer123")).roles("LAWYER").build();
-         UserDetails lawyer2 = User.withUsername("lawyer2").password(passwordEncoder.encode("lawyer2123")).roles("LAWYER").build();
-         UserDetails user2 = User.withUsername("user2").password(passwordEncoder.encode("user2123")).roles("USER").build();
+-        UserDetails admin = User.withUsername("admin")
+-                .password(passwordEncoder.encode("admin123"))
+-                .roles("ADMIN")
+-                .build();
+-        UserDetails user = User.withUsername("user")
+-                .password(passwordEncoder.encode("user123"))
+-                .roles("USER")
+-                .build();
+-
+-        UserDetails lawyer = User.withUsername("lawyer").password(passwordEncoder.encode("lawyer123")).roles("LAWYER").build();
+-        UserDetails lawyer2 = User.withUsername("lawyer2").password(passwordEncoder.encode("lawyer2123")).roles("LAWYER").build();
+-        UserDetails user2 = User.withUsername("user2").password(passwordEncoder.encode("user2123")).roles("USER").build();
 -        return new InMemoryUserDetailsManager(admin, user, lawyer, lawyer2, user2);
-+        InMemoryUserDetailsManager users = new InMemoryUserDetailsManager(user, lawyer, lawyer2, user2);
-+        if (adminEnabled) {
-+            users.createUser(admin);
-+        }
-+        return users;
++    UserDetailsService users(LegalMemberRepository members, PasswordEncoder passwordEncoder,
++                             @Value("${legal.demo.admin-enabled:true}") boolean adminEnabled) {
++        return new MemberUserDetailsService(members, passwordEncoder, adminEnabled);
      }
  
      @Bean
@@ -210,6 +248,266 @@ index 627a31a..f41f8e2 100644
      private String normalizeCaseType(String selectedCaseType, String coreFact) {
          String selected = normalize(selectedCaseType);
          if (isSupportedCaseType(selected) && !"UNKNOWN".equals(selected)) {
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java
+new file mode 100644
+index 0000000..de15745
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java
+@@ -0,0 +1,57 @@
++package com.ohgiraffers.handlermethod.member;
++
++import jakarta.persistence.Column;
++import jakarta.persistence.Entity;
++import jakarta.persistence.EnumType;
++import jakarta.persistence.Enumerated;
++import jakarta.persistence.GeneratedValue;
++import jakarta.persistence.Id;
++import jakarta.persistence.Table;
++import java.time.Instant;
++
++@Entity
++@Table(name = "legal_member")
++public class LegalMember {
++    @Id
++    @GeneratedValue
++    private Long id;
++
++    @Column(nullable = false, unique = true, length = 30)
++    private String username;
++
++    @Column(nullable = false, length = 60)
++    private String passwordHash;
++
++    @Enumerated(EnumType.STRING)
++    @Column(nullable = false)
++    private MemberRole role;
++
++    @Column(nullable = false)
++    private int failedLogins;
++
++    private Instant lockedUntil;
++
++    @Column(nullable = false, updatable = false)
++    private Instant createdAt;
++
++    protected LegalMember() {}
++
++    LegalMember(String username, String passwordHash, MemberRole role, Instant createdAt) {
++        this.username = username;
++        this.passwordHash = passwordHash;
++        this.role = role;
++        this.createdAt = createdAt;
++    }
++
++    public String getUsername() {
++        return username;
++    }
++
++    public String getPasswordHash() {
++        return passwordHash;
++    }
++
++    public MemberRole getRole() {
++        return role;
++    }
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LegalMemberRepository.java b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMemberRepository.java
+new file mode 100644
+index 0000000..05c0a68
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMemberRepository.java
+@@ -0,0 +1,10 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.util.Optional;
++import org.springframework.data.jpa.repository.JpaRepository;
++
++public interface LegalMemberRepository extends JpaRepository<LegalMember, Long> {
++    Optional<LegalMember> findByUsername(String username);
++
++    boolean existsByUsername(String username);
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberRole.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberRole.java
+new file mode 100644
+index 0000000..44f9c96
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/MemberRole.java
+@@ -0,0 +1,6 @@
++package com.ohgiraffers.handlermethod.member;
++
++public enum MemberRole {
++    USER,
++    LAWYER
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberService.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberService.java
+new file mode 100644
+index 0000000..e801da6
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/MemberService.java
+@@ -0,0 +1,74 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.nio.charset.StandardCharsets;
++import java.time.Instant;
++import java.util.Set;
++import java.util.regex.Pattern;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.http.HttpStatus;
++import org.springframework.security.crypto.password.PasswordEncoder;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.PlatformTransactionManager;
++import org.springframework.transaction.support.TransactionTemplate;
++
++@Service
++public class MemberService {
++    private static final Pattern USERNAME = Pattern.compile("[a-z0-9_]{3,30}");
++    private static final Set<String> RESERVED_NAMES = Set.of("admin", "user", "user2", "lawyer", "lawyer2");
++
++    private final LegalMemberRepository members;
++    private final PasswordEncoder encoder;
++    private final TransactionTemplate transaction;
++    private final int maxMembers;
++
++    public MemberService(LegalMemberRepository members, PasswordEncoder encoder,
++                         PlatformTransactionManager manager,
++                         @Value("${legal.member.max-members:1000}") int maxMembers) {
++        if (maxMembers < 1 || maxMembers > 1000) {
++            throw new IllegalArgumentException("Member limit must be between 1 and 1000");
++        }
++        this.members = members;
++        this.encoder = encoder;
++        this.transaction = new TransactionTemplate(manager);
++        this.maxMembers = maxMembers;
++    }
++
++    // Serialize signups through commit so concurrent requests share the same member cap.
++    public synchronized SignupResponse signup(String username, String rawPassword) {
++        if (!USERNAME.matcher(username).matches()) {
++            throw new SignupError(HttpStatus.BAD_REQUEST, "USERNAME_INVALID");
++        }
++        if (rawPassword.codePointCount(0, rawPassword.length()) < 12) {
++            throw new SignupError(HttpStatus.BAD_REQUEST, "PASSWORD_TOO_SHORT");
++        }
++        if (rawPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
++            throw new SignupError(HttpStatus.BAD_REQUEST, "PASSWORD_TOO_LONG");
++        }
++        return transaction.execute(status -> {
++            if (RESERVED_NAMES.contains(username) || members.existsByUsername(username)) {
++                throw new SignupError(HttpStatus.CONFLICT, "USERNAME_TAKEN");
++            }
++            if (members.count() >= maxMembers) {
++                throw new SignupError(HttpStatus.SERVICE_UNAVAILABLE, "MEMBER_LIMIT");
++            }
++            MemberRole role = MemberRole.USER;
++            members.save(new LegalMember(username, encoder.encode(rawPassword), role, Instant.now()));
++            return new SignupResponse(username, role.name());
++        });
++    }
++
++    public record SignupResponse(String username, String role) {}
++
++    static final class SignupError extends RuntimeException {
++        private final HttpStatus status;
++
++        SignupError(HttpStatus status, String code) {
++            super(code);
++            this.status = status;
++        }
++
++        HttpStatus status() {
++            return status;
++        }
++    }
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java
+new file mode 100644
+index 0000000..e5414ae
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java
+@@ -0,0 +1,38 @@
++package com.ohgiraffers.handlermethod.member;
++
++import org.springframework.security.core.userdetails.User;
++import org.springframework.security.core.userdetails.UserDetails;
++import org.springframework.security.core.userdetails.UserDetailsService;
++import org.springframework.security.crypto.password.PasswordEncoder;
++import org.springframework.security.provisioning.InMemoryUserDetailsManager;
++
++public class MemberUserDetailsService implements UserDetailsService {
++    private final LegalMemberRepository members;
++    private final InMemoryUserDetailsManager demoUsers;
++
++    public MemberUserDetailsService(LegalMemberRepository members, PasswordEncoder encoder, boolean adminEnabled) {
++        this.members = members;
++        demoUsers = new InMemoryUserDetailsManager(
++                demoUser(encoder, "user", "user123", "USER"),
++                demoUser(encoder, "lawyer", "lawyer123", "LAWYER"),
++                demoUser(encoder, "lawyer2", "lawyer2123", "LAWYER"),
++                demoUser(encoder, "user2", "user2123", "USER"));
++        if (adminEnabled) {
++            demoUsers.createUser(demoUser(encoder, "admin", "admin123", "ADMIN"));
++        }
++    }
++
++    @Override
++    public UserDetails loadUserByUsername(String username) {
++        return members.findByUsername(username)
++                .map(member -> User.withUsername(member.getUsername())
++                        .password(member.getPasswordHash())
++                        .roles(member.getRole().name())
++                        .build())
++                .orElseGet(() -> demoUsers.loadUserByUsername(username));
++    }
++
++    private static UserDetails demoUser(PasswordEncoder encoder, String username, String password, String role) {
++        return User.withUsername(username).password(encoder.encode(password)).roles(role).build();
++    }
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/SignupController.java b/src/main/java/com/ohgiraffers/handlermethod/member/SignupController.java
+new file mode 100644
+index 0000000..847c4f1
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/SignupController.java
+@@ -0,0 +1,39 @@
++package com.ohgiraffers.handlermethod.member;
++
++import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
++import com.ohgiraffers.handlermethod.member.MemberService.SignupError;
++import com.ohgiraffers.handlermethod.member.MemberService.SignupResponse;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.NotBlank;
++import java.util.Map;
++import org.springframework.http.HttpStatus;
++import org.springframework.http.ResponseEntity;
++import org.springframework.web.bind.annotation.ExceptionHandler;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++@RestController
++@RequestMapping("/api/auth")
++public class SignupController {
++    private final MemberService members;
++
++    public SignupController(MemberService members) {
++        this.members = members;
++    }
++
++    @PostMapping("/signup")
++    public ResponseEntity<SignupResponse> signup(@Valid @RequestBody SignupRequest request) {
++        return ResponseEntity.status(HttpStatus.CREATED)
++                .body(members.signup(request.username(), request.password()));
++    }
++
++    @ExceptionHandler(SignupError.class)
++    public ResponseEntity<Map<String, String>> handleSignupError(SignupError error) {
++        return ResponseEntity.status(error.status()).body(Map.of("code", error.getMessage()));
++    }
++
++    @JsonIgnoreProperties(ignoreUnknown = true)
++    public record SignupRequest(@NotBlank String username, @NotBlank String password) {}
++}
 diff --git a/src/main/resources/application.properties b/src/main/resources/application.properties
 index 7470e29..54fa56e 100644
 --- a/src/main/resources/application.properties
@@ -358,5 +656,133 @@ index 0000000..32d1c77
 +
 +    private FastApiGuidanceClient client(String baseUrl) {
 +        return new FastApiGuidanceClient(RestClient.builder(), baseUrl, 3000);
++    }
++}
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/MemberSignupTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/MemberSignupTest.java
+new file mode 100644
+index 0000000..19b95e1
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/member/MemberSignupTest.java
+@@ -0,0 +1,122 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.util.Map;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
++import org.springframework.http.MediaType;
++import org.springframework.security.crypto.password.PasswordEncoder;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.ResultActions;
++import tools.jackson.databind.ObjectMapper;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++@SpringBootTest(properties = {"legal.member.max-members=2", "spring.jpa.show-sql=false"})
++@AutoConfigureMockMvc
++class MemberSignupTest {
++    private static final String PASSWORD = "test-password-1";
++
++    @Autowired MockMvc mvc;
++    @Autowired ObjectMapper json;
++    @Autowired LegalMemberRepository members;
++    @Autowired PasswordEncoder encoder;
++
++    @BeforeEach
++    void clearMembers() {
++        members.deleteAll();
++    }
++
++    @Test
++    void signup_returns_201_user_role_and_login_works() throws Exception {
++        signup("new_user", PASSWORD).andExpect(status().isCreated())
++                .andExpect(jsonPath("$.username").value("new_user"))
++                .andExpect(jsonPath("$.role").value("USER"));
++        login("new_user", PASSWORD).andExpect(status().isOk())
++                .andExpect(jsonPath("$.role").value("ROLE_USER"))
++                .andExpect(jsonPath("$.accessToken").isNotEmpty());
++    }
++
++    @Test
++    void password_11_chars_400_12_chars_201() throws Exception {
++        signup("new_user", "a".repeat(11)).andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("PASSWORD_TOO_SHORT"));
++        signup("new_user", "a".repeat(12)).andExpect(status().isCreated());
++    }
++
++    @Test
++    void password_over_72_bytes_400() throws Exception {
++        signup("new_user", "가".repeat(25)).andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("PASSWORD_TOO_LONG"));
++        signup("new_user", "가".repeat(24)).andExpect(status().isCreated());
++    }
++
++    @Test
++    void invalid_username_400() throws Exception {
++        signup("new-user", PASSWORD).andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("USERNAME_INVALID"));
++    }
++
++    @Test
++    void duplicate_username_409() throws Exception {
++        signup("new_user", PASSWORD).andExpect(status().isCreated());
++        signup("new_user", PASSWORD).andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("USERNAME_TAKEN"));
++    }
++
++    @Test
++    void demo_names_reserved_409() throws Exception {
++        for (String username : new String[]{"admin", "user", "user2", "lawyer", "lawyer2"}) {
++            signup(username, PASSWORD).andExpect(status().isConflict())
++                    .andExpect(jsonPath("$.code").value("USERNAME_TAKEN"));
++        }
++    }
++
++    @Test
++    void role_in_body_is_ignored() throws Exception {
++        request("/api/auth/signup", Map.of("username", "new_user", "password", PASSWORD, "role", "ADMIN"))
++                .andExpect(status().isCreated()).andExpect(jsonPath("$.role").value("USER"));
++        login("new_user", PASSWORD).andExpect(jsonPath("$.role").value("ROLE_USER"));
++    }
++
++    @Test
++    void password_stored_as_bcrypt_not_raw() throws Exception {
++        signup("new_user", PASSWORD).andExpect(status().isCreated());
++        String hash = members.findByUsername("new_user").orElseThrow().getPasswordHash();
++        assertThat(hash).startsWith("$2").isNotEqualTo(PASSWORD);
++        assertThat(encoder.matches(PASSWORD, hash)).isTrue();
++    }
++
++    @Test
++    void member_limit_503() throws Exception {
++        signup("new_user", PASSWORD).andExpect(status().isCreated());
++        signup("other_user", PASSWORD).andExpect(status().isCreated());
++        signup("last_user", PASSWORD).andExpect(status().isServiceUnavailable())
++                .andExpect(jsonPath("$.code").value("MEMBER_LIMIT"));
++        assertThat(members.count()).isEqualTo(2);
++    }
++
++    @Test
++    void existing_demo_user_still_logs_in() throws Exception {
++        login("user", "user123").andExpect(status().isOk())
++                .andExpect(jsonPath("$.role").value("ROLE_USER"));
++    }
++
++    private ResultActions signup(String username, String password) throws Exception {
++        return request("/api/auth/signup", Map.of("username", username, "password", password));
++    }
++
++    private ResultActions login(String username, String password) throws Exception {
++        return request("/api/auth/login", Map.of("username", username, "password", password));
++    }
++
++    private ResultActions request(String path, Map<String, String> body) throws Exception {
++        return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
++                .content(json.writeValueAsBytes(body)));
 +    }
 +}
