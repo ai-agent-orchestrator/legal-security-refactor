@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-bookworm-slim AS react-build
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS react-build
 WORKDIR /build/react
 COPY --from=legal_source /frontend/legal-procedure-viewer/package*.json ./
 RUN npm ci
 COPY --from=legal_source /frontend/legal-procedure-viewer/ ./
 RUN npm run build
 
-FROM eclipse-temurin:21-jdk-noble AS spring-build
+FROM eclipse-temurin:21-jdk-noble@sha256:ebf3a625e236d9d813974653c09c722249bf672fcdccca597c89b530e16df105 AS spring-build
 WORKDIR /build/spring
 COPY --from=legal_source /backend/guardrail-ready-policy-checker/ ./
 COPY integrations/spring_guidance.patch /tmp/spring_guidance.patch
@@ -26,8 +26,8 @@ RUN ok=0; for try in 1 2 3; do \
         -exec cp '{}' /build/legal-web.jar \; && \
     test -s /build/legal-web.jar
 
-FROM python:3.14-slim-bookworm AS fastapi-build
-COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /usr/local/bin/uv
+FROM python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7 AS fastapi-build
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /usr/local/bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/opt/legal/venv UV_PYTHON_DOWNLOADS=never
 WORKDIR /opt/legal/intake
 COPY --from=fastapi_source /pyproject.toml /uv.lock ./
@@ -65,13 +65,13 @@ RUN UV_PROJECT_ENVIRONMENT=/tmp/test-venv uv sync --locked --no-install-project 
     touch /tmp/upstream-tests.passed
 
 # One OpenShell sandbox runs both services, so Spring reaches FastAPI on loopback and only 8080 is forwarded.
-FROM python:3.14-slim-bookworm AS legal-app
+FROM python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7 AS legal-app
 RUN apt-get update && \
     apt-get install -y --no-install-recommends iproute2 && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --gid 10001 sandbox && \
     useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp sandbox
-COPY --from=eclipse-temurin:21-jre-noble /opt/java/openjdk/ /opt/java/openjdk/
+COPY --from=eclipse-temurin:21-jre-noble@sha256:986250d3f2e600c4dd7864f330e3f54aedb62a69389b658577398dfb76d7b2a2 /opt/java/openjdk/ /opt/java/openjdk/
 COPY --from=spring-build /build/legal-web.jar /opt/legal/legal-web.jar
 COPY --from=fastapi-build /opt/legal/ /opt/legal/
 COPY --from=fastapi-test /tmp/upstream-tests.passed /opt/legal/upstream-tests.passed

@@ -85,6 +85,26 @@ class CheckoutFileTests(unittest.TestCase):
         self.assertIn("trap cleanup EXIT", script)
         self.assertIn('openshell sandbox delete "$NAME"', script)
 
+    def test_every_from_is_digest_pinned(self):
+        source = self.read("Dockerfile")
+        stages = set(re.findall(r"(?m)^FROM \S+ AS (\S+)", source))
+        contexts = {"legal_source", "fastapi_source"}
+        images = re.findall(r"(?m)^(?:FROM |COPY --from=)(\S+)", source)
+        external = [image for image in images if image not in stages | contexts]
+        self.assertEqual(len(external), 6, external)
+        for image in external:
+            with self.subTest(image=image):
+                self.assertRegex(image, r":[^@]+@sha256:[0-9a-f]{64}$")
+
+    def test_actions_pinned_by_sha(self):
+        workflows = sorted((self.ROOT / ".github" / "workflows").glob("*.yml"))
+        used = [name for path in workflows
+                for name in re.findall(r"\buses:\s*(\S+)", path.read_text(encoding="utf-8"))]
+        self.assertTrue(used)
+        for name in used:
+            with self.subTest(action=name):
+                self.assertRegex(name, r"@[0-9a-f]{40}$")
+
 
 class StartAppSourceTests(unittest.TestCase):
     @unittest.skipIf(shutil.which("sh") is None, "needs a POSIX shell")
