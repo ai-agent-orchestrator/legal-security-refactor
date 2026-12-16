@@ -5,38 +5,29 @@
 # docker compose --profile image-build build
 #
 # OpenShell CLI and gateway v0.1.12. Start the local gateway before using these commands.
-# openshell sandbox create --name homework-legal-web --from homework-legal-web:submission --policy openshell/policy.yaml --detach --no-tty -- /opt/legal/start-spring
-# openshell sandbox create --name homework-legal-intake --from homework-legal-intake:submission --policy openshell/policy.yaml --detach --no-tty -- /opt/legal/venv/bin/python -m uvicorn app.main:app --app-dir /opt/legal/intake --host 127.0.0.1 --port 8000
-# openshell forward start 127.0.0.1:8080 homework-legal-web -d
-# openshell forward start 127.0.0.1:8000 homework-legal-intake -d
+# One sandbox runs Spring and FastAPI. Only Spring's 8080 is forwarded; FastAPI stays on the sandbox loopback.
+# --no-auto-providers keeps providers from adding egress rules; --cpu and --memory cap resource use.
+# openshell sandbox create --name homework-legal --from homework-legal-app:submission --policy openshell/policy.yaml --cpu 2 --memory 2Gi --no-auto-providers --detach --no-tty -- /opt/legal/start-app
+# openshell forward start 127.0.0.1:8080 homework-legal -d
 #
 # Synthetic data only. The upstream Spring app contains demo credentials.
 # curl -fsS http://127.0.0.1:8080/intake.html
 # curl -fsS http://127.0.0.1:8080/api/legal/procedures
-# curl -fsS http://127.0.0.1:8000/health
-# openshell policy get homework-legal-web
-# openshell policy get homework-legal-intake
+# curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/h2-console   # expect anything but 200
+# curl -fsS http://127.0.0.1:8000/health   # expect connection refused: FastAPI is not forwarded
+# openshell policy get --base homework-legal > base.yaml && openshell policy get --full homework-legal > full.yaml
+# diff base.yaml full.yaml   # expect no added network_policies
 
 services:
-  legal-web:
-    image: homework-legal-web:submission
+  legal-app:
+    image: homework-legal-app:submission
     profiles: [image-build]
     build:
       context: .
-      target: legal-web
+      target: legal-app
       additional_contexts:
         legal_source: https://github.com/ai-agent-orchestrator/legal-ai-intake-system.git#6c0be1a36fe94fe52cadfbe8043020173624253a
-    # Refuse to run the app through Compose. OpenShell owns execution and port forwarding.
-    entrypoint: ["/bin/false"]
-    network_mode: none
-
-  legal-intake:
-    image: homework-legal-intake:submission
-    profiles: [image-build]
-    build:
-      context: .
-      target: legal-intake
-      additional_contexts:
         fastapi_source: https://github.com/ai-agent-orchestrator/legal-intake-fastapi-lab.git#c351a6511a6a020919702ec5995c1f65c18386bf
+    # Refuse to run the app through Compose. OpenShell owns execution and port forwarding.
     entrypoint: ["/bin/false"]
     network_mode: none

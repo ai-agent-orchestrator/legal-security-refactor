@@ -26,7 +26,10 @@ class LegalRagTests(unittest.TestCase):
     def test_reflection_rejects_unretrieved_citations(self):
         evidence = collect_evidence("CIVIL", "전세금")
         self.assertNotIn("[G99]", reflect_answer("보증금 준비 [G99]", evidence))
-        self.assertIn("[G02]", reflect_answer("계약서를 준비하세요.", evidence))
+        self.assertEqual(reflect_answer("계약서를 준비하세요.", evidence), "계약서를 준비하세요.")
+        cited = reflect_answer("계약서를 준비하세요. [G02]", evidence)
+        self.assertEqual(cited.count("- [G02]"), 1)
+        self.assertNotIn("- [G01]", cited)
 
     def test_existing_routes_search_without_exposing_raw_personal_data(self):
         app = create_app(Settings(fake_llm=True))

@@ -155,8 +155,10 @@ def reflect_answer(answer: str, evidence: tuple[Passage, ...]) -> str:
     cited = {guide_id.upper() for guide_id in CITATION.findall(answer)}
     if not cited <= allowed or has_unauthorized_reference(answer):
         return "응답의 참조를 확인할 수 없습니다. 접수 사실과 준비자료를 다시 확인해 주세요."
-    if not evidence:
+    # List only the guides the answer cites, once each, so the sources match the text.
+    sources = "\n".join(dict.fromkeys(
+        f"- [{item.guide_id}] {item.title} ({item.source_version})"
+        for item in evidence if item.guide_id in cited))
+    if not sources:
         return answer
-    sources = "\n".join(f"- [{item.guide_id}] {item.title} ({item.source_version})"
-                         for item in evidence)
     return f"{answer[:7200].rstrip()}\n\n검색한 참고자료 (합성 안내문)\n{sources}"

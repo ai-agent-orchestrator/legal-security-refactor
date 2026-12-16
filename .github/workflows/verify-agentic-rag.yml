@@ -1,16 +1,40 @@
 name: Verify Legal Intake build
 on:
   push:
-    branches: [codex/verify-agentic-rag]
+    branches: [codex/verify-agentic-rag, claude/project-thread-jea7up]
 permissions:
   contents: read
 jobs:
   image-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Validate Compose configuration
         run: docker compose --profile image-build config --quiet
       - name: Build React, Spring and the FastAPI integration
         run: docker compose --profile image-build build
+      - name: Start both services without image ENV help and check the hardening
+        run: |
+          docker run -d --name legal --network none --entrypoint /opt/legal/start-app homework-legal-app:submission
+          check='import urllib.request as u; [u.urlopen(f"http://127.0.0.1:{p}", timeout=3) for p in ("8080/api/legal/procedures", "8000/health")]'
+          for attempt in $(seq 60); do
+            docker exec legal /opt/legal/venv/bin/python -c "$check" 2>/dev/null && break
+            sleep 2
+          done
+          docker exec legal /opt/legal/venv/bin/python -c "$check"
+          docker exec -i legal /opt/legal/venv/bin/python - <<'PY'
+          import subprocess, urllib.error, urllib.request
+          try:
+              status = urllib.request.urlopen("http://127.0.0.1:8080/h2-console", timeout=3).status
+          except urllib.error.HTTPError as error:
+              status = error.code
+          assert status != 200, "H2 console is reachable"
+          listeners = subprocess.run(["ss", "-ltnH"], capture_output=True, text=True, check=True).stdout
+          local = [line.split()[3] for line in listeners.splitlines()]
+          assert local and all(addr.startswith(("127.0.0.1:", "[::ffff:127.0.0.1]:")) for addr in local), local
+          print("ok", status, local)
+          PY
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs legal || true

@@ -17,30 +17,6 @@ RUN sh ./gradlew --no-daemon build && \
         -exec cp '{}' /build/legal-web.jar \; && \
     test -s /build/legal-web.jar
 
-FROM eclipse-temurin:21-jre-noble AS legal-web
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends iproute2 && \
-    rm -rf /var/lib/apt/lists/* && \
-    groupadd --gid 10001 sandbox && \
-    useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp sandbox
-WORKDIR /opt/legal
-COPY --from=spring-build /build/legal-web.jar /opt/legal/legal-web.jar
-COPY --chmod=0555 <<'START_SPRING' /opt/legal/start-spring
-#!/bin/sh
-set -eu
-# The upstream demo has fixed accounts. Use a fresh signing key for each run.
-JWT_SECRET="$(head -c 32 /dev/urandom | base64)"
-export JWT_SECRET
-exec /opt/java/openjdk/bin/java -Djava.io.tmpdir=/tmp -jar /opt/legal/legal-web.jar
-START_SPRING
-ENV HOME=/tmp SERVER_ADDRESS=127.0.0.1 SERVER_PORT=8080 \
-    SPRING_H2_CONSOLE_ENABLED=false SPRING_JPA_SHOW_SQL=false \
-    MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health \
-    MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS=never SEARCH_ENABLED=false
-USER 10001:10001
-EXPOSE 8080
-CMD ["/opt/legal/start-spring"]
-
 FROM python:3.14-slim-bookworm AS fastapi-build
 COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /usr/local/bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/opt/legal/venv UV_PYTHON_DOWNLOADS=never
@@ -59,16 +35,53 @@ RUN apt-get update && \
     /opt/legal/venv/bin/python -m compileall -q app && \
     /opt/legal/venv/bin/python -m unittest discover -s /tmp/legal-rag -p 'test_legal_rag.py'
 
-FROM python:3.14-slim-bookworm AS legal-intake
+# Run the upstream FastAPI suite on the patched app, so a regression in an existing route fails the build.
+# Real NeMo rails and the separate app/rag stack need packages that the submission does not ship.
+FROM fastapi-build AS fastapi-test
+COPY --from=fastapi_source /tests/ ./tests/
+COPY --from=fastapi_source /packages/intake_guard/ ./packages/intake_guard/
+COPY --from=fastapi_source /scripts/ ./scripts/
+RUN UV_PROJECT_ENVIRONMENT=/tmp/test-venv uv sync --locked --no-install-project && \
+    uv pip install --python /tmp/test-venv/bin/python ./packages/intake_guard && \
+    /tmp/test-venv/bin/python -m pytest -q -p no:cacheprovider -m "not nemo" \
+        --ignore=tests/rag --ignore=tests/test_rag_b03_b05.py && \
+    touch /tmp/upstream-tests.passed
+
+# One OpenShell sandbox runs both services, so Spring reaches FastAPI on loopback and only 8080 is forwarded.
+FROM python:3.14-slim-bookworm AS legal-app
 RUN apt-get update && \
     apt-get install -y --no-install-recommends iproute2 && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --gid 10001 sandbox && \
     useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp sandbox
+COPY --from=eclipse-temurin:21-jre-noble /opt/java/openjdk/ /opt/java/openjdk/
+COPY --from=spring-build /build/legal-web.jar /opt/legal/legal-web.jar
 COPY --from=fastapi-build /opt/legal/ /opt/legal/
-WORKDIR /opt/legal/intake
-ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    FAKE_LLM=true GUARDRAIL_BACKEND=local
+COPY --from=fastapi-test /tmp/upstream-tests.passed /opt/legal/upstream-tests.passed
+COPY --chmod=0555 <<'START_APP' /opt/legal/start-app
+#!/bin/sh
+set -eu
+# OpenShell may not pass image ENV to the process, so every hardening setting is fixed here.
+export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUARDRAIL_BACKEND=local
+cd /opt/legal/intake
+/opt/legal/venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+intake=$!
+# The upstream demo has fixed accounts. Use a fresh signing key for each run.
+JWT_SECRET="$(head -c 32 /dev/urandom | base64)" /opt/java/openjdk/bin/java \
+    -Djava.io.tmpdir=/tmp -Dserver.address=127.0.0.1 -Dserver.port=8080 \
+    -Dspring.h2.console.enabled=false -Dspring.jpa.show-sql=false \
+    -Dmanagement.endpoints.web.exposure.include=health \
+    -Dmanagement.endpoint.health.show-details=never -Dsearch.enabled=false \
+    -jar /opt/legal/legal-web.jar &
+web=$!
+trap 'kill "$intake" "$web" 2>/dev/null || true' INT TERM
+# Stop the sandbox process when either service stops, so a half-running app is never left behind.
+while kill -0 "$intake" 2>/dev/null && kill -0 "$web" 2>/dev/null; do sleep 2; done
+kill "$intake" "$web" 2>/dev/null || true
+wait || true
+exit 1
+START_APP
+WORKDIR /opt/legal
 USER 10001:10001
-EXPOSE 8000
-CMD ["/opt/legal/venv/bin/python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"]
+EXPOSE 8080
+CMD ["/opt/legal/start-app"]
