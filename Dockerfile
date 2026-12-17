@@ -80,6 +80,7 @@ COPY --chmod=0555 <<'START_APP' /opt/legal/start-app
 set -eu
 # OpenShell may not pass image ENV to the process, so every hardening setting is fixed here.
 export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUARDRAIL_BACKEND=local
+export REQUIRE_SESSION_ID=true
 # "--real-model" is the only accepted argument. Prices and the key come from the box environment.
 guidance_timeout=
 if [ "$#" -gt 0 ]; then
@@ -88,7 +89,14 @@ if [ "$#" -gt 0 ]; then
         exit 2
     fi
     export FAKE_LLM=false OPENAI_BASE_URL=https://inference.local/v1
-    export GENERATION_CONCURRENT=4 GENERATION_WAITERS=8 GENERATION_WAIT_SECONDS=8
+    # Model slots per box. The default stays 4 until a real-model run measures more; waiters are twice the slots.
+    slots="${LEGAL_GENERATION_SLOTS:-4}"
+    case "$slots" in ''|*[!0-9]*) echo "LEGAL_GENERATION_SLOTS must be a number from 1 to 64" >&2; exit 2;; esac
+    if [ "$slots" -lt 1 ] || [ "$slots" -gt 64 ]; then
+        echo "LEGAL_GENERATION_SLOTS must be a number from 1 to 64" >&2
+        exit 2
+    fi
+    export GENERATION_CONCURRENT="$slots" GENERATION_WAITERS="$((slots * 2))" GENERATION_WAIT_SECONDS=8
     export OPENAI_TIMEOUT_SECONDS=15 GENERATION_TIMEOUT_SECONDS=18
     guidance_timeout=-Dlegal.guidance.timeout-ms=28000
 fi
@@ -140,13 +148,21 @@ COPY --chmod=0555 <<'START_AI' /opt/legal/start-ai
 set -eu
 # FastAPI only. Operators must supply an isolated interface when using split mode.
 export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUARDRAIL_BACKEND=local
+export REQUIRE_SESSION_ID=true
 if [ "$#" -gt 0 ]; then
     if [ "$#" -ne 1 ] || [ "$1" != "--real-model" ]; then
         echo "usage: start-ai [--real-model]" >&2
         exit 2
     fi
     export FAKE_LLM=false OPENAI_BASE_URL=https://inference.local/v1
-    export GENERATION_CONCURRENT=4 GENERATION_WAITERS=8 GENERATION_WAIT_SECONDS=8
+    # Model slots per box. The default stays 4 until a real-model run measures more; waiters are twice the slots.
+    slots="${LEGAL_GENERATION_SLOTS:-4}"
+    case "$slots" in ''|*[!0-9]*) echo "LEGAL_GENERATION_SLOTS must be a number from 1 to 64" >&2; exit 2;; esac
+    if [ "$slots" -lt 1 ] || [ "$slots" -gt 64 ]; then
+        echo "LEGAL_GENERATION_SLOTS must be a number from 1 to 64" >&2
+        exit 2
+    fi
+    export GENERATION_CONCURRENT="$slots" GENERATION_WAITERS="$((slots * 2))" GENERATION_WAIT_SECONDS=8
     export OPENAI_TIMEOUT_SECONDS=15 GENERATION_TIMEOUT_SECONDS=18
 fi
 if [ "${AI_BIND:-127.0.0.1}" != "127.0.0.1" ] && [ -z "${LEGAL_SPLIT_BRIDGE_TOKEN:-}" ]; then

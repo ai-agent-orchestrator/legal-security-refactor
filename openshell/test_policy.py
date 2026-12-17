@@ -166,11 +166,14 @@ class StartAppSourceTests(unittest.TestCase):
         self.assertRegex(setup, r"\bFAKE_LLM=true\b")
         for assignment in (
             "FAKE_LLM=false", "OPENAI_BASE_URL=https://inference.local/v1",
-            "GENERATION_CONCURRENT=4", "GENERATION_WAITERS=8", "GENERATION_WAIT_SECONDS=8",
+            'GENERATION_CONCURRENT="$slots"', 'GENERATION_WAITERS="$((slots * 2))"', "GENERATION_WAIT_SECONDS=8",
             "OPENAI_TIMEOUT_SECONDS=15", "GENERATION_TIMEOUT_SECONDS=18",
         ):
             with self.subTest(assignment=assignment):
                 self.assertRegex(setup, re.escape(assignment) + r"(?=[\s'\";]|$)")
+        # Slots come from LEGAL_GENERATION_SLOTS and default to 4 until a real-model run measures more.
+        self.assertIn('slots="${LEGAL_GENERATION_SLOTS:-4}"', setup)
+        self.assertRegex(setup, r"\bREQUIRE_SESSION_ID=true\b")
         self.assertIn("28000", setup)
         self.assertIn("-Dlegal.guidance.timeout-ms=", script)
 

@@ -21,9 +21,10 @@ index 39f716d..94ecd1d 100644
  
      async def ask(self, instructions: str, prompt: str) -> str:
 diff --git a/app/core/config.py b/app/core/config.py
+index 8a45e17..7fdb1d3 100644
 --- a/app/core/config.py
 +++ b/app/core/config.py
-@@ -3,7 +3,7 @@
+@@ -3,7 +3,7 @@ from pathlib import Path
  from decimal import Decimal
  from typing import Literal
  
@@ -32,7 +33,7 @@ diff --git a/app/core/config.py b/app/core/config.py
  from pydantic_settings import BaseSettings, SettingsConfigDict
  
  
-@@ -17,10 +17,21 @@
+@@ -17,10 +17,21 @@ class Settings(BaseSettings):
      fake_llm_delay_seconds: float = Field(default=0.2, ge=0)
      openai_api_key: SecretStr | None = None
      openai_model: str = "gpt-6-luna"
@@ -55,12 +56,15 @@ diff --git a/app/core/config.py b/app/core/config.py
      risk_max_sessions: int = Field(default=1000, ge=1)
      risk_block_threshold: int = Field(default=3, ge=1)
      generation_concurrent: int = Field(default=2, ge=1)
-@@ -28,12 +39,21 @@
+@@ -28,11 +39,23 @@ class Settings(BaseSettings):
      generation_wait_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
      generation_timeout_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
      budget_limit_usd: Decimal = Field(default=Decimal("1.00"), ge=0, allow_inf_nan=False)
 +    budget_owner_daily_limit_usd: Decimal = Field(default=Decimal("0.20"), ge=0, allow_inf_nan=False)
 +    request_rate_per_minute: int = Field(default=10, ge=1)
++    # Deployed boxes set this: every intake call must carry X-Session-ID, so no record is left
++    # without an owner that any other caller could read by guessing its id.
++    require_session_id: bool = False
      generation_reservation_usd: Decimal = Field(default=Decimal("0.01"), gt=0, allow_inf_nan=False)
      # Operator-configured prices; no price or billing accuracy is inferred.
      input_usd_per_million_tokens: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -72,16 +76,26 @@ diff --git a/app/core/config.py b/app/core/config.py
 +        if value is not None and not value.startswith("https://inference.local/"):
 +            raise ValueError("OPENAI_BASE_URL must start with https://inference.local/")
 +        return value
- 
 +
+ 
  @lru_cache
  def get_settings() -> Settings:
-     return Settings()
 diff --git a/app/core/exceptions.py b/app/core/exceptions.py
-index 45cc44c..d6678d8 100644
+index 45cc44c..988b078 100644
 --- a/app/core/exceptions.py
 +++ b/app/core/exceptions.py
-@@ -37,15 +37,24 @@ def register_exception_handlers(app: FastAPI) -> None:
+@@ -11,6 +11,10 @@ class IntakeNotFoundError(Exception):
+         super().__init__(f"접수가 존재하지 않습니다. intakeId={intake_id}")
+ 
+ 
++class SessionRequiredError(Exception):
++    """Raised when REQUIRE_SESSION_ID is on and a call has no X-Session-ID."""
++
++
+ class AiRequestError(Exception):
+     def __init__(self, message: str, *, cost_usd=None):
+         super().__init__(message)
+@@ -37,15 +41,24 @@ def register_exception_handlers(app: FastAPI) -> None:
  
      @app.exception_handler(SecurityError)
      async def handle_security(_: Request, exc: SecurityError):
@@ -108,7 +122,21 @@ index 45cc44c..d6678d8 100644
          })
  
      @app.exception_handler(IntakeNotFoundError)
+@@ -54,6 +67,12 @@ def register_exception_handlers(app: FastAPI) -> None:
+             "code": "INTAKE_NOT_FOUND", "description": "접수 조회 실패", "detail": str(exc),
+         })
+ 
++    @app.exception_handler(SessionRequiredError)
++    async def handle_session_required(_: Request, exc: SessionRequiredError):
++        return JSONResponse(status_code=400, content={
++            "code": "SESSION_REQUIRED", "description": "세션 정보가 필요합니다.",
++        })
++
+     @app.exception_handler(AiRequestError)
+     async def handle_ai_error(_: Request, exc: AiRequestError):
+         return JSONResponse(status_code=502, content={
 diff --git a/app/main.py b/app/main.py
+index ca10837..a5a0c8d 100644
 --- a/app/main.py
 +++ b/app/main.py
 @@ -1,14 +1,15 @@
@@ -130,7 +158,7 @@ diff --git a/app/main.py b/app/main.py
  from app.security.session_actions import SessionRiskActions
  from app.security.session_guard import ContextSessionGuard
  from app.security.nemo_adapter import NemoAdapter
-@@ -16,7 +17,11 @@
+@@ -16,7 +17,11 @@ from app.security.policy_actions import policy_registry
  from app.security.marketing_actions import marketing_registry
  from app.security.resource_actions import ResourceActions
  from app.security.admission import AdmissionManager
@@ -143,7 +171,7 @@ diff --git a/app/main.py b/app/main.py
  from app.services.paid_call_service import PaidCallService
  from app.marketing.board_core import BoardStore
  
-@@ -25,31 +30,76 @@
+@@ -25,31 +30,77 @@ def create_app(settings: Settings | None = None) -> FastAPI:
      @asynccontextmanager
      async def lifespan(application: FastAPI):
          config = settings if settings is not None else get_settings()
@@ -169,6 +197,7 @@ diff --git a/app/main.py b/app/main.py
 -        try:
 +        token = config.legal_split_bridge_token
 +        application.state.bridge_token = token.get_secret_value().encode() if token is not None else None
++        application.state.require_session_id = config.require_session_id
 +        if application.state.bridge_token is not None and len(application.state.bridge_token) < 32:
 +            raise ValueError("LEGAL_SPLIT_BRIDGE_TOKEN requires at least 32 bytes")
 +        if not config.fake_llm and (config.input_usd_per_million_tokens is None
@@ -278,23 +307,59 @@ index c6a6d51..ac3325a 100644
              raise IntakeNotFoundError(intake_id)
          return intake
 diff --git a/app/routers/intake_router.py b/app/routers/intake_router.py
-index aed7193..305c7cb 100644
+index aed7193..cd4dcd2 100644
 --- a/app/routers/intake_router.py
 +++ b/app/routers/intake_router.py
-@@ -20,9 +20,11 @@ def register_intake(body: IntakeCreateRequest, service: IntakeServiceDep,
+@@ -1,9 +1,10 @@
+ import logging
+ from threading import current_thread
+ 
+-from fastapi import APIRouter, Header
++from fastapi import APIRouter, Header, Request
+ from typing import Annotated
+ 
++from app.core.exceptions import SessionRequiredError
+ from app.dependencies import GuidanceServiceDep, IntakeServiceDep
+ from app.schemas.intake import GuidanceResponse, IntakeCreateRequest, IntakeResponse
+ 
+@@ -11,23 +12,31 @@ router = APIRouter(prefix="/api/intakes", tags=["Legal Intake MVP"])
+ logger = logging.getLogger("uvicorn.error")
+ 
+ 
++def _owner(request: Request, session_id: str | None) -> str | None:
++    if session_id is None and getattr(request.app.state, "require_session_id", False):
++        raise SessionRequiredError()
++    return session_id
++
++
+ @router.post("", response_model=IntakeResponse, status_code=201)
+-def register_intake(body: IntakeCreateRequest, service: IntakeServiceDep,
++def register_intake(request: Request, body: IntakeCreateRequest, service: IntakeServiceDep,
+     session_id: Annotated[str | None, Header(alias="X-Session-ID", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")] = None,
+ ) -> IntakeResponse:
+     logger.info("[register] thread=%s", current_thread().name)
+-    return service.register(body, session_id)
++    return service.register(body, _owner(request, session_id))
  
  
  @router.get("/{intake_id}", response_model=IntakeResponse)
 -def find_intake(intake_id: int, service: IntakeServiceDep) -> IntakeResponse:
-+def find_intake(intake_id: int, service: IntakeServiceDep,
++def find_intake(request: Request, intake_id: int, service: IntakeServiceDep,
 +    session_id: Annotated[str | None, Header(alias="X-Session-ID", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")] = None,
 +) -> IntakeResponse:
      logger.info("[find] thread=%s intakeId=%s", current_thread().name, intake_id)
 -    return service.find(intake_id)
-+    return service.find(intake_id, session_id)
++    return service.find(intake_id, _owner(request, session_id))
  
  
  @router.post("/{intake_id}/guidance", response_model=GuidanceResponse)
+-async def create_guidance(intake_id: int, service: GuidanceServiceDep,
++async def create_guidance(request: Request, intake_id: int, service: GuidanceServiceDep,
+     session_id: Annotated[str | None, Header(alias="X-Session-ID", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")] = None,
+ ) -> GuidanceResponse:
+     logger.info("[guidance] thread=%s intakeId=%s", current_thread().name, intake_id)
+-    return await service.create_guidance(intake_id, session_id)
++    return await service.create_guidance(intake_id, _owner(request, session_id))
 diff --git a/app/security/budget_store.py b/app/security/budget_store.py
 index 22cdb39..2707f9d 100644
 --- a/app/security/budget_store.py
@@ -417,6 +482,7 @@ index 22cdb39..2707f9d 100644
                  for old in list(self.reservations):
 diff --git a/app/security/gateway_classifier.py b/app/security/gateway_classifier.py
 new file mode 100644
+index 0000000..784b7b9
 --- /dev/null
 +++ b/app/security/gateway_classifier.py
 @@ -0,0 +1,23 @@
@@ -467,6 +533,7 @@ index 0000000..f735dec
 +        return "attack" if text in self.ATTACK_SENTENCES else "benign"
 diff --git a/app/security/operations_audit.py b/app/security/operations_audit.py
 new file mode 100644
+index 0000000..e3ff572
 --- /dev/null
 +++ b/app/security/operations_audit.py
 @@ -0,0 +1,101 @@
@@ -617,9 +684,10 @@ index c175952..2d61393 100644
                  max_chars=max_chars, profile=source.context.profile)
  
 diff --git a/app/security/policy_core.py b/app/security/policy_core.py
+index 63d3b48..2fba35a 100644
 --- a/app/security/policy_core.py
 +++ b/app/security/policy_core.py
-@@ -4,6 +4,8 @@
+@@ -4,6 +4,8 @@ These bounded patterns are not complete semantic abuse detection or de-identific
  D3/P0: this file imports ONLY the standard library. Package extraction is O4,
  after legal-intake actions are complete; the folder structure stays unchanged.
  """
@@ -628,7 +696,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
  import re
  import unicodedata
  from dataclasses import dataclass
-@@ -23,6 +25,8 @@
+@@ -23,6 +25,8 @@ class TextDecision:
      detail_code: str | None = None
      safe_text: str | None = None
      matched_rules: tuple[str, ...] = ()
@@ -637,7 +705,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
  
  
  class PolicyError(ValueError):
-@@ -30,7 +34,7 @@
+@@ -30,7 +34,7 @@ class PolicyError(ValueError):
          self.code = code
          super().__init__(code)
  
@@ -646,7 +714,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
  MAX_POLICY_CHARS = 20000
  PROFILES = frozenset({"intake", "guidance", "marketing", "research", "retrieved"})
  REASON_CODES = {
-@@ -51,27 +55,84 @@
+@@ -51,27 +55,84 @@ def _normalize(text: str) -> str:
  
  
  # Rule IDs, never matching text, are returned for audit.
@@ -716,7 +784,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
  ))
 +_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
 +_BASE64 = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
- 
++
 +
 +def _views(normalized: str) -> list[str]:
 +    """Detection views: compact text, its leetspeak reading, and decoded base64 tokens (at most 5)."""
@@ -730,7 +798,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
 +        views.append(re.sub(r"\s+", "", unicodedata.normalize("NFKC", decoded)).casefold())
 +    return views
 +
-+
+ 
  _MASK_RULES = (
      ("ID_NUMBER", re.compile(r"(?<!\d)\d{6}[-\s]?[1-8]\d{6}(?!\d)")),
      ("EMAIL", re.compile(r"(?<![a-z0-9.+-])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
@@ -746,7 +814,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
      ("PHONE", re.compile(r"(?<!\d)(?:\+82[- .]?(?:0?10|0?2|0?[3-6][1-5]|0?70)|"
                           r"0(?:10|11|16|17|18|19|2|[3-6][1-5]|70))[- .]?\d{3,4}[- .]?\d{4}(?!\d)")),
  )
-@@ -84,18 +145,23 @@
+@@ -84,18 +145,23 @@ def check_input_policy(text: str, *, profile: str = "guidance") -> TextDecision:
          raise PolicyError("GUARDRAIL_PROFILE_NOT_CONFIGURED")
      normalized = _normalize(text)
      if re.search(r"(?<![a-z0-9])sk-[a-z0-9_-]{16,}", normalized, re.I):
@@ -777,7 +845,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
      return TextDecision(Decision.ALLOW, "ALLOWED")
  
  
-@@ -113,7 +179,8 @@
+@@ -113,7 +179,8 @@ def mask_personal_data(text: str) -> TextDecision:
      spans = []
      for name, pattern in _MASK_RULES:
          for match in pattern.finditer(normalized):
@@ -787,7 +855,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
              if not any(start < b and end > a for a,b,_ in spans):
                  spans.append((start,end,name))
      safe = text
-@@ -125,6 +192,18 @@
+@@ -125,6 +192,18 @@ def mask_personal_data(text: str) -> TextDecision:
      return TextDecision()
  
  
@@ -806,7 +874,7 @@ diff --git a/app/security/policy_core.py b/app/security/policy_core.py
  def check_output_policy(text: str, *, max_chars: int = 8000, profile: str = "guidance") -> TextDecision:
      if not isinstance(text, str):
          raise PolicyError("GUARDRAIL_INVALID_INPUT")
-@@ -132,10 +211,12 @@
+@@ -132,10 +211,12 @@ def check_output_policy(text: str, *, max_chars: int = 8000, profile: str = "gui
          return TextDecision(Decision.BLOCK, "OUTPUT_POLICY_BLOCKED", "EMPTY_OUTPUT")
      if len(text) > max_chars:
          return TextDecision(Decision.BLOCK, "OUTPUT_POLICY_BLOCKED", "OUTPUT_TOO_LONG")
@@ -866,6 +934,7 @@ index 0000000..f6509cd
 +            return True
 diff --git a/app/security/redis_admission.py b/app/security/redis_admission.py
 new file mode 100644
+index 0000000..315edb3
 --- /dev/null
 +++ b/app/security/redis_admission.py
 @@ -0,0 +1,86 @@
@@ -1217,6 +1286,7 @@ index 11a1cda..81c88be 100644
              if event in row.events or len(row.events) >= self.threshold:
                  return False
 diff --git a/app/security/session_actions.py b/app/security/session_actions.py
+index 025c8c3..4ae01d0 100644
 --- a/app/security/session_actions.py
 +++ b/app/security/session_actions.py
 @@ -1,9 +1,16 @@
@@ -1236,7 +1306,7 @@ diff --git a/app/security/session_actions.py b/app/security/session_actions.py
  
  # Technical failures, capacity, budget, REVIEW, and repeated session blocks are not attacks.
  RISK_REASONS = frozenset({
-@@ -11,12 +18,68 @@
+@@ -11,12 +18,68 @@ RISK_REASONS = frozenset({
      "LEGAL_ABUSE",
      "BLOCKED_JAILBREAK", "BLOCKED_PROMPT_INJECTION", "BLOCKED_SECRET_REQUEST",
      "BLOCKED_PRIVACY_RISK", "BLOCKED_AUTH_BYPASS", "BLOCKED_LEGAL_HARM",
@@ -1306,7 +1376,7 @@ diff --git a/app/security/session_actions.py b/app/security/session_actions.py
          # Audit metadata only: never retain request text, identities, or secrets.
          self.audit_events: deque[dict] = deque(maxlen=1000)
          self._audit_lock = Lock()
-@@ -32,22 +95,35 @@
+@@ -32,21 +95,34 @@ class SessionRiskActions:
  
      def check_session_risk(self, source: Envelope) -> ActionDecision:
          if self.store.blocked(source.context.session_id):
@@ -1336,16 +1406,16 @@ diff --git a/app/security/session_actions.py b/app/security/session_actions.py
 +        outcome = "RECORDED" if recorded else "DUPLICATE_OR_BLOCKED"
 +        self._audit(source, stage=stage, reason=reason, outcome=outcome, rule=rule, severity=severity or "strong")
 +        return ActionDecision(detail_code=outcome)
- 
++
 +    def _audit(self, source: Envelope, **metadata) -> None:
 +        record = audit_line(source, **metadata)
 +        if self.operations is not None:
 +            self.operations.append(record)
-+
+ 
      def registry(self):
          return {"validate_request_context": self.validate_request_context,
-                 "check_session_risk": self.check_session_risk,
 diff --git a/app/security/session_guard.py b/app/security/session_guard.py
+index 779188a..57d6c3b 100644
 --- a/app/security/session_guard.py
 +++ b/app/security/session_guard.py
 @@ -1,11 +1,18 @@
@@ -1369,7 +1439,7 @@ diff --git a/app/security/session_guard.py b/app/security/session_guard.py
  
      async def begin(self, expected: RequestContext, source: Envelope) -> Envelope:
          await self.adapter.check("validate_request_context", source, expected=expected)
-@@ -23,17 +30,46 @@
+@@ -23,17 +30,46 @@ class ContextSessionGuard:
      async def protect_input(self, expected: RequestContext, source: Envelope) -> Envelope:
          await self.adapter.check("validate_request_context", source, expected=expected)
          receipt = await self.adapter.check("check_input_policy", source)
@@ -1418,7 +1488,7 @@ diff --git a/app/security/session_guard.py b/app/security/session_guard.py
              raise PolicyBlocked(receipt.decision)
          return await self._mask(receipt.output, direction=RailDirection.OUTPUT)
  
-@@ -48,6 +84,8 @@
+@@ -48,6 +84,8 @@ class ContextSessionGuard:
              raise PolicyBlocked(receipt.decision)
          return receipt.output
  
@@ -1583,6 +1653,7 @@ index 95d0625..8d9491a 100644
          return IntakeResponse(**from_thread.run(self._publish, fields))
  
 diff --git a/app/services/paid_call_service.py b/app/services/paid_call_service.py
+index 38a7d8f..97aa771 100644
 --- a/app/services/paid_call_service.py
 +++ b/app/services/paid_call_service.py
 @@ -1,4 +1,7 @@
@@ -1593,16 +1664,16 @@ diff --git a/app/services/paid_call_service.py b/app/services/paid_call_service.
  from decimal import Decimal
  
  from app.core.exceptions import AiRequestError
-@@ -8,15 +11,43 @@
+@@ -8,15 +11,43 @@ from app.security.context import Envelope
  from app.security.decisions import Decision, PolicyBlocked, SecurityError
  from app.security.nemo_adapter import NemoAdapter
  from app.security.resource_actions import BudgetTicket
 +from app.security.operations_audit import OperationsAudit
- 
- 
++
++
 +_LOG = logging.getLogger(__name__)
-+
-+
+ 
+ 
  class PaidCallService:
      def __init__(self, adapter: NemoAdapter, admission: AdmissionManager, budget: BudgetStore,
 -                 reservation_usd: Decimal, timeout: float):
@@ -1611,8 +1682,7 @@ diff --git a/app/services/paid_call_service.py b/app/services/paid_call_service.
          self.adapter, self.admission, self.budget = adapter, admission, budget
          self.reservation_usd, self.timeout = reservation_usd, timeout
 +        self.operations, self.daily_limit = operations, daily_limit
- 
--    async def call(self, source: Envelope, client, instructions: str) -> str:
++
 +    def _record(self, event: str, **metadata) -> None:
 +        if self.operations is not None:
 +            try:
@@ -1629,7 +1699,8 @@ diff --git a/app/services/paid_call_service.py b/app/services/paid_call_service.
 +            if error.code == "GENERATION_CAPACITY_EXCEEDED":
 +                self._record("capacity_rejection", reasonCode=error.code)
 +            raise
-+
+ 
+-    async def call(self, source: Envelope, client, instructions: str) -> str:
 +    async def call(self, source: Envelope, client, instructions: str, *, check_rate: bool = True) -> str:
 +        if check_rate:
 +            rate = await self.adapter.check("check_request_rate", source)
@@ -1639,7 +1710,7 @@ diff --git a/app/services/paid_call_service.py b/app/services/paid_call_service.
          amount = self.reservation_usd
          estimate = getattr(client, "reservation_estimate", None)
          if callable(estimate):
-@@ -27,11 +58,12 @@
+@@ -27,11 +58,12 @@ class PaidCallService:
          ticket = BudgetTicket(amount)
          started = False
          actual = None
@@ -1653,7 +1724,7 @@ diff --git a/app/services/paid_call_service.py b/app/services/paid_call_service.
                      raise PolicyBlocked(receipt.decision)
                  if ticket.reservation_id is None or receipt.decision.reservation_id != ticket.reservation_id:
                      raise SecurityError("BUDGET_INVALID_RESERVATION")
-@@ -57,3 +89,9 @@
+@@ -57,3 +89,9 @@ class PaidCallService:
                  if ticket.reservation_id is not None:
                      state = "RELEASED" if not started else "REPORTED" if actual is not None else "ESTIMATED"
                      self.budget.settle(ticket.reservation_id, state, actual)

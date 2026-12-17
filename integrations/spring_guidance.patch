@@ -101,6 +101,7 @@ index ee4977d..a86b02c 100644
      @Bean
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 new file mode 100644
+index 0000000..2461022
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 @@ -0,0 +1,126 @@
