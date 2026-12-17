@@ -13,7 +13,7 @@ jobs:
       - name: Check the OpenShell script and the checkout files
         run: |
           sh -n openshell/verify.sh
-          shellcheck openshell/verify.sh
+          shellcheck openshell/verify.sh openshell/check_plan_b_policy.sh openshell/test_split_runtime.sh
           python3 -m unittest discover -s openshell -p 'test_*.py'
       - name: Validate Compose configuration
         run: docker compose --profile image-build config --quiet
@@ -154,6 +154,8 @@ jobs:
             --env REDIS_TEST_REQUIRED=1 --env REDIS_TEST_URL=redis://redis-ci:6379 \
             --entrypoint /opt/legal/venv/bin/python legal-redis-test \
             -m unittest discover -s /tmp/legal-rag -p test_redis_stores.py
+      - name: Verify the two-box launchers on an internal Docker network
+        run: sh openshell/test_split_runtime.sh
       - name: Show logs on failure
         if: failure()
         run: docker logs legal || true

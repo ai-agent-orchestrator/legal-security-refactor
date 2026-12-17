@@ -131,19 +131,24 @@ JWT_SECRET="$(head -c 32 /dev/urandom | base64)" exec /opt/java/openjdk/bin/java
     -Dspring.h2.console.enabled=false -Dspring.jpa.show-sql=false \
     -Dmanagement.endpoints.web.exposure.include=health \
     -Dmanagement.endpoint.health.show-details=never -Dsearch.enabled=false \
-    -Dlegal.guidance.base-url="$LEGAL_AI_URL" \
+    -Dlegal.guidance.base-url="$LEGAL_AI_URL" -Dlegal.guidance.timeout-ms=28000 \
     -Dguardrails.base-url=http://127.0.0.1:9 -Dllm.base-url=http://127.0.0.1:9 \
     -jar /opt/legal/legal-web.jar
 START_WEB
 COPY --chmod=0555 <<'START_AI' /opt/legal/start-ai
 #!/bin/sh
 set -eu
-# Two-box layout (not the default): FastAPI only, on loopback unless AI_BIND says otherwise.
-if [ "$#" -gt 0 ]; then
-    echo "usage: start-ai" >&2
-    exit 2
-fi
+# FastAPI only. Operators must supply an isolated interface when using split mode.
 export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUARDRAIL_BACKEND=local
+if [ "$#" -gt 0 ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != "--real-model" ]; then
+        echo "usage: start-ai [--real-model]" >&2
+        exit 2
+    fi
+    export FAKE_LLM=false OPENAI_BASE_URL=https://inference.local/v1
+    export GENERATION_CONCURRENT=4 GENERATION_WAITERS=8 GENERATION_WAIT_SECONDS=8
+    export OPENAI_TIMEOUT_SECONDS=15 GENERATION_TIMEOUT_SECONDS=18
+fi
 cd /opt/legal/intake
 exec /opt/legal/venv/bin/python -m uvicorn app.main:app --host "${AI_BIND:-127.0.0.1}" --port 8000
 START_AI

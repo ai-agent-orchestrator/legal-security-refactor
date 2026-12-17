@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import asyncio
 import os
 import unittest
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -133,3 +135,65 @@ class RedisStateTest(unittest.TestCase):
             for key in keys:
                 self.assertLessEqual(1, self.client.ttl(key))
                 self.assertLessEqual(self.client.ttl(key), maximum)
+
+
+class RedisAdmissionTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from redis.asyncio import Redis
+        from app.security.redis_admission import RedisAdmissionManager
+
+        url = urlsplit(TEST_URL)._replace(path="/15").geturl()
+        namespace = "legal:test:admission:" + uuid4().hex
+        self.clients = [Redis.from_url(url, socket_timeout=0.25) for _ in range(2)]
+        for client in self.clients:
+            self.addAsyncCleanup(client.aclose)
+        self.managers = [RedisAdmissionManager(client, 4, 8, 1, 0.4, namespace=namespace)
+                         for client in self.clients]
+
+    async def test_twelve_requests_share_four_slots_across_workers(self):
+        active = high_water = 0
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def call(manager):
+            nonlocal active, high_water
+            async with manager.lease():
+                active += 1
+                high_water = max(high_water, active)
+                if active == 4:
+                    entered.set()
+                try:
+                    await release.wait()
+                finally:
+                    active -= 1
+
+        pending = asyncio.gather(*(call(self.managers[number % 2]) for number in range(12)))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            await asyncio.sleep(0.1)
+            self.assertEqual(high_water, 4)
+            release.set()
+            await pending
+            self.assertEqual(high_water, 4)
+        finally:
+            release.set()
+            if not pending.done():
+                await pending
+
+    async def test_cancelled_lease_releases_its_slot(self):
+        first, second = self.managers
+        started = asyncio.Event()
+
+        async def take_slot():
+            async with first.lease():
+                started.set()
+                await asyncio.Future()
+
+        task = asyncio.create_task(take_slot())
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(await self.clients[1].zcard(first._keys[0]), 0)
+        async with second.lease():
+            self.assertEqual(second.active, 1)
