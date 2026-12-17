@@ -4,11 +4,13 @@ The policy is fixed when the sandbox is created, so a mistake here would ship si
 These checks fail the image build instead.
 """
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -84,6 +86,33 @@ class CheckoutFileTests(unittest.TestCase):
         script = self.read("openshell/verify.sh")
         self.assertIn("trap cleanup EXIT", script)
         self.assertIn('openshell sandbox delete "$NAME"', script)
+
+    def test_verify_reads_security_events_from_application_json(self):
+        shell = shutil.which("sh")
+        if shell is None:
+            self.skipTest("POSIX shell is required")
+        script = self.read("openshell/verify.sh")
+        function = re.search(r"(?ms)^audit_chain\(\) \{\n.*?^\}", script)
+        self.assertIsNotNone(function)
+
+        def record(event, previous):
+            payload = {"event": event, "prev": previous}
+            canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            payload["hash"] = sha256((previous + canonical).encode()).hexdigest()
+            return payload
+
+        start = record("chain_start", "0" * 64)
+        event = record("security", start["hash"])
+        with tempfile.TemporaryDirectory() as directory:
+            app_log = Path(directory, "app.log")
+            command = 'inside() { cat "$APP_LOG"; }\n' + function.group(0) + "\naudit_chain\n"
+            env = {**os.environ, "WORK": directory, "APP_LOG": str(app_log)}
+            for lines, expected in (([start, event], 0), ([start], 1)):
+                app_log.write_text("uvicorn startup\n" + "".join(json.dumps(line) + "\n" for line in lines),
+                                   encoding="utf-8")
+                run = subprocess.run([shell], input=command, text=True, capture_output=True,
+                                     env=env, cwd=self.ROOT, timeout=5)
+                self.assertEqual(run.returncode, expected, run.stderr)
 
     def test_every_from_is_digest_pinned(self):
         source = self.read("Dockerfile")

@@ -137,7 +137,7 @@ audit_chain() {
     # The gateway log stream contains supervisor events. Save the workload stream inside
     # the disposable sandbox so the application audit chain can be checked in order.
     inside /bin/cat /tmp/legal-verify.log >"$WORK/audit.log" &&
-        grep -Eq '^[{].*"event":"security"' "$WORK/audit.log" &&
+        grep -Eq '^[{].*"event"[[:space:]]*:[[:space:]]*"security"' "$WORK/audit.log" &&
         python3 integrations/verify_audit_chain.py <"$WORK/audit.log"
 }
 check audit_chain audit_chain
