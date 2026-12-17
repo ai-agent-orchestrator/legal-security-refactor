@@ -175,7 +175,7 @@ index 45cc44c..c48817c 100644
      async def handle_ai_error(_: Request, exc: AiRequestError):
          return JSONResponse(status_code=502, content={
 diff --git a/app/main.py b/app/main.py
-index ca10837..e253010 100644
+index ca10837..13eb693 100644
 --- a/app/main.py
 +++ b/app/main.py
 @@ -1,14 +1,17 @@
@@ -199,7 +199,7 @@ index ca10837..e253010 100644
  from app.security.session_actions import SessionRiskActions
  from app.security.session_guard import ContextSessionGuard
  from app.security.nemo_adapter import NemoAdapter
-@@ -16,7 +19,11 @@ from app.security.policy_actions import policy_registry
+@@ -16,7 +19,12 @@ from app.security.policy_actions import policy_registry
  from app.security.marketing_actions import marketing_registry
  from app.security.resource_actions import ResourceActions
  from app.security.admission import AdmissionManager
@@ -208,11 +208,12 @@ index ca10837..e253010 100644
 +from app.security.gray_classifier import FakeGrayZoneClassifier
 +from app.security.state_store import build_stores
 +from app.security.gateway_classifier import GatewayGrayZoneClassifier
++from app.security.audit_key import load_key
 +from app.security.operations_audit import OperationsAudit
  from app.services.paid_call_service import PaidCallService
  from app.marketing.board_core import BoardStore
  
-@@ -25,33 +32,83 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -25,33 +33,90 @@ def create_app(settings: Settings | None = None) -> FastAPI:
      @asynccontextmanager
      async def lifespan(application: FastAPI):
          config = settings if settings is not None else get_settings()
@@ -267,7 +268,14 @@ index ca10837..e253010 100644
 +                admission = RedisAdmissionManager(connection, config.generation_concurrent,
 +                                                    config.generation_waiters, config.generation_wait_seconds,
 +                                                    config.generation_timeout_seconds)
-+            operations = OperationsAudit(config.audit_db_path) if config.audit_db_path is not None else None
++            audit_key = load_key()
++            if audit_key is None and config.require_session_id:
++                logging.getLogger("uvicorn.error").warning(
++                    "WARNING demo mode: AUDIT_HMAC_KEY is not set, so audit records are not signed")
++            operations = (OperationsAudit(config.audit_db_path, audit_key, background=True)
++                          if config.audit_db_path is not None else None)
++            if operations is not None:
++                resources.callback(operations.close)
 +            adapter = NemoAdapter({**SessionRiskActions(risk, operations).registry(), **policy_registry(),
 +                                   **marketing_registry(), **ResourceActions(admission, budget, rate).registry()},
 +                                  config.guardrail_backend)
@@ -355,10 +363,10 @@ index c6a6d51..ac3325a 100644
          return intake
 diff --git a/app/routers/guidance_router.py b/app/routers/guidance_router.py
 new file mode 100644
-index 0000000..9771d4c
+index 0000000..08bb495
 --- /dev/null
 +++ b/app/routers/guidance_router.py
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,41 @@
 +import hashlib
 +import json
 +from typing import Annotated
@@ -375,7 +383,8 @@ index 0000000..9771d4c
 +TOKEN = r"^[A-Za-z0-9_.:-]+$"
 +
 +
-+@router.post("", response_model=GuideResponse)
++# Internal: only the web side calls it, so it stays out of the public schema and the route counts.
++@router.post("", response_model=GuideResponse, include_in_schema=False)
 +async def guide(request: Request, body: GuideRequest, service: GuidanceServiceDep,
 +    session_id: Annotated[str | None, Header(alias="X-Session-ID", min_length=1, max_length=128, pattern=TOKEN)] = None,
 +    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128,
@@ -480,6 +489,37 @@ index fb9db5f..185bba5 100644
 +class GuideResponse(CamelModel):
 +    answer: str
 +    model: str
+diff --git a/app/security/audit_key.py b/app/security/audit_key.py
+new file mode 100644
+index 0000000..776c17f
+--- /dev/null
++++ b/app/security/audit_key.py
+@@ -0,0 +1,25 @@
++"""The audit signing key. With it, rewriting the audit chain needs the key, not only write access to the log or file."""
++import base64
++import binascii
++from hashlib import sha256
++import hmac
++import os
++
++
++def load_key() -> bytes | None:
++    """AUDIT_HMAC_KEY: base64 of at least 32 random bytes. Unset means unsigned (demo) chains."""
++    raw = os.environ.get("AUDIT_HMAC_KEY", "").strip()
++    if not raw:
++        return None
++    try:
++        key = base64.b64decode(raw, validate=True)
++    except (binascii.Error, ValueError) as error:
++        raise ValueError("AUDIT_HMAC_KEY must be base64") from error
++    if len(key) < 32:
++        raise ValueError("AUDIT_HMAC_KEY must decode to at least 32 bytes")
++    return key
++
++
++def chain_digest(key: bytes | None, previous: str, payload: str) -> str:
++    data = (previous + payload).encode("utf-8")
++    return hmac.new(key, data, sha256).hexdigest() if key else sha256(data).hexdigest()
 diff --git a/app/security/budget_store.py b/app/security/budget_store.py
 index 22cdb39..2707f9d 100644
 --- a/app/security/budget_store.py
@@ -653,28 +693,34 @@ index 0000000..f735dec
 +        return "attack" if text in self.ATTACK_SENTENCES else "benign"
 diff --git a/app/security/operations_audit.py b/app/security/operations_audit.py
 new file mode 100644
-index 0000000..e3ff572
+index 0000000..525331d
 --- /dev/null
 +++ b/app/security/operations_audit.py
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,192 @@
 +"""Persistent security metadata and operational counters for Plan B."""
 +import argparse
 +from contextlib import closing
 +from datetime import datetime, timezone
 +from decimal import Decimal
-+from hashlib import sha256
 +import json
++import logging
 +import os
 +from pathlib import Path
++import queue
 +import sqlite3
++import threading
 +
++from app.security.audit_key import chain_digest, load_key
 +
-+def _digest(previous: str, payload: str) -> str:
-+    return sha256((previous + payload).encode("utf-8")).hexdigest()
++_LOG = logging.getLogger(__name__)
++# Anchors go to the service log, outside the audit file, so a cut tail of the file is caught.
++_ANCHORS = logging.getLogger("legal.audit")
++_STOP = object()
 +
 +
 +class OperationsAudit:
-+    def __init__(self, path: Path):
++    def __init__(self, path: Path, key: bytes | None = None, *, background: bool = False,
++                 queue_size: int = 10000):
 +        if not path.is_absolute():
 +            raise ValueError("AUDIT_DB_PATH must be absolute")
 +        fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -682,11 +728,32 @@ index 0000000..e3ff572
 +        if os.name == "posix" and path.stat().st_mode & 0o077:
 +            raise ValueError("AUDIT_DB_PATH must be readable only by the service account")
 +        self.path = path
++        self.key = key
++        self.dropped = 0
 +        with closing(self._connect()) as db, db:
 +            db.execute("""CREATE TABLE IF NOT EXISTS audit (
 +                id INTEGER PRIMARY KEY, payload TEXT NOT NULL,
 +                previous TEXT NOT NULL, digest TEXT NOT NULL
 +            )""")
++            db.execute("CREATE TABLE IF NOT EXISTS audit_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
++            db.execute("BEGIN IMMEDIATE")
++            rows = db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
++            stored = db.execute("SELECT value FROM audit_meta WHERE name = 'signed'").fetchone()
++            signed = "true" if key else "false"
++            if stored is None:
++                if rows and key:
++                    raise ValueError("this audit file was written without AUDIT_HMAC_KEY; start a new file")
++                db.execute("INSERT INTO audit_meta (name, value) VALUES ('signed', ?)", (signed,))
++            elif stored[0] != signed:
++                raise ValueError("this audit file is signed" if stored[0] == "true"
++                                 else "this audit file was written without AUDIT_HMAC_KEY; start a new file")
++        self._queue = None
++        self._writer = None
++        if background:
++            # SQLite waits on its lock; the request path only queues the record.
++            self._queue = queue.Queue(maxsize=queue_size)
++            self._writer = threading.Thread(target=self._drain, name="operations-audit", daemon=True)
++            self._writer.start()
 +
 +    def _connect(self):
 +        return sqlite3.connect(self.path, timeout=0.25)
@@ -695,26 +762,73 @@ index 0000000..e3ff572
 +        fields = ("time", "event", "session", "stage", "reasonCode", "severity", "outcome", "remainingUsd")
 +        payload = json.dumps({key: record[key] for key in fields if key in record},
 +                             ensure_ascii=False, sort_keys=True, separators=(",", ":"))
++        if self._queue is None:
++            self._write(payload)
++            return
++        try:
++            self._queue.put_nowait(payload)
++        except queue.Full:
++            self.dropped += 1
++            _LOG.error("operations audit queue is full; %d records dropped", self.dropped)
++
++    def _write(self, payload: str) -> None:
 +        with closing(self._connect()) as db, db:
 +            db.execute("BEGIN IMMEDIATE")
 +            row = db.execute("SELECT digest FROM audit ORDER BY id DESC LIMIT 1").fetchone()
 +            previous = row[0] if row else "0" * 64
-+            db.execute("INSERT INTO audit (payload, previous, digest) VALUES (?, ?, ?)",
-+                       (payload, previous, _digest(previous, payload)))
++            digest = chain_digest(self.key, previous, payload)
++            cursor = db.execute("INSERT INTO audit (payload, previous, digest) VALUES (?, ?, ?)",
++                                (payload, previous, digest))
++            rows = cursor.lastrowid
++        _ANCHORS.info(json.dumps({"event": "audit_anchor", "rows": rows, "digest": digest}))
++
++    def _drain(self) -> None:
++        while True:
++            payload = self._queue.get()
++            try:
++                if payload is _STOP:
++                    return
++                for attempt in range(3):
++                    try:
++                        self._write(payload)
++                        break
++                    except sqlite3.Error:
++                        if attempt == 2:
++                            self.dropped += 1
++                            _LOG.error("could not write an operations audit record; %d dropped", self.dropped)
++            finally:
++                self._queue.task_done()
++
++    def flush(self) -> None:
++        if self._queue is not None:
++            self._queue.join()
++
++    def close(self) -> None:
++        if self._queue is not None and self._writer is not None and self._writer.is_alive():
++            self._queue.put(_STOP)
++            self._writer.join(timeout=5)
 +
 +    def record(self, event: str, **metadata) -> None:
 +        self.append({"event": event, "time": datetime.now(timezone.utc).isoformat(), **metadata})
 +
-+    def verify(self) -> int:
++    def verify(self, anchor: tuple[int, str] | None = None) -> int:
++        """Checks every link. An anchor from the service log also catches rows cut from the end."""
 +        previous = "0" * 64
 +        count = 0
++        anchored = anchor is None
 +        with closing(self._connect()) as db:
 +            for row_id, payload, linked, digest in db.execute(
 +                    "SELECT id, payload, previous, digest FROM audit ORDER BY id"):
-+                if linked != previous or _digest(previous, payload) != digest:
++                if linked != previous or chain_digest(self.key, previous, payload) != digest:
 +                    raise ValueError(f"invalid audit chain at row {row_id}")
++                if anchor is not None and row_id == anchor[0]:
++                    if digest != anchor[1]:
++                        raise ValueError(f"invalid audit chain at row {row_id}: does not match the log anchor")
++                    anchored = True
 +                previous = digest
 +                count += 1
++        if not anchored:
++            raise ValueError(f"invalid audit chain: rows up to {anchor[0]} are missing")
 +        return count
 +
 +    def summarize(self, since: datetime) -> dict:
@@ -732,18 +846,35 @@ index 0000000..e3ff572
 +        return {"counts": counters, "budgetRemainingUsd": remaining}
 +
 +
++def last_anchor(log: Path) -> tuple[int, str] | None:
++    anchor = None
++    with log.open(encoding="utf-8", errors="replace") as lines:
++        for line in lines:
++            try:
++                record = json.loads(line)
++            except json.JSONDecodeError:
++                continue
++            if isinstance(record, dict) and record.get("event") == "audit_anchor":
++                anchor = (int(record["rows"]), str(record["digest"]))
++    if anchor is None:
++        raise ValueError("no audit_anchor line in the log")
++    return anchor
++
++
 +def main() -> int:
 +    parser = argparse.ArgumentParser(description="Verify and summarize the Plan B audit DB")
 +    parser.add_argument("database", type=Path)
 +    parser.add_argument("--since", required=True, type=datetime.fromisoformat)
 +    parser.add_argument("--max-capacity-rejections", type=int)
 +    parser.add_argument("--min-budget-usd", type=Decimal)
++    parser.add_argument("--anchor-log", type=Path,
++                        help="service log whose last audit_anchor line the file must still reach")
 +    opts = parser.parse_args()
 +    if opts.since.tzinfo is None:
 +        parser.error("--since requires a timezone offset")
-+    audit = OperationsAudit(opts.database)
++    audit = OperationsAudit(opts.database, load_key())
 +    report = audit.summarize(opts.since)
-+    report["verifiedRecords"] = audit.verify()
++    report["verifiedRecords"] = audit.verify(last_anchor(opts.anchor_log) if opts.anchor_log else None)
 +    alerts = []
 +    if (opts.max_capacity_rejections is not None
 +            and report["counts"].get("GENERATION_CAPACITY_EXCEEDED", 0) > opts.max_capacity_rejections):
@@ -1406,10 +1537,10 @@ index 11a1cda..81c88be 100644
              if event in row.events or len(row.events) >= self.threshold:
                  return False
 diff --git a/app/security/session_actions.py b/app/security/session_actions.py
-index 025c8c3..4ae01d0 100644
+index 025c8c3..92497b7 100644
 --- a/app/security/session_actions.py
 +++ b/app/security/session_actions.py
-@@ -1,9 +1,16 @@
+@@ -1,9 +1,18 @@
  """L02: context, session blocks, and confirmed user-input policy risk events."""
  from collections import deque
 +from datetime import datetime, timezone
@@ -1417,8 +1548,10 @@ index 025c8c3..4ae01d0 100644
 +import json
 +import logging
 +import os
++import sqlite3
 +import sys
  from threading import Lock
++from app.security.audit_key import chain_digest, load_key
  from app.security.context import Envelope, RequestContext, fingerprint
  from app.security.decisions import ActionDecision, Decision, SecurityError
  from app.security.risk_store import RiskStore
@@ -1426,7 +1559,7 @@ index 025c8c3..4ae01d0 100644
  
  # Technical failures, capacity, budget, REVIEW, and repeated session blocks are not attacks.
  RISK_REASONS = frozenset({
-@@ -11,12 +18,68 @@ RISK_REASONS = frozenset({
+@@ -11,12 +20,72 @@ RISK_REASONS = frozenset({
      "LEGAL_ABUSE",
      "BLOCKED_JAILBREAK", "BLOCKED_PROMPT_INJECTION", "BLOCKED_SECRET_REQUEST",
      "BLOCKED_PRIVACY_RISK", "BLOCKED_AUTH_BYPASS", "BLOCKED_LEGAL_HARM",
@@ -1444,6 +1577,9 @@ index 025c8c3..4ae01d0 100644
 +
 +
 +_ZERO_HASH = "0" * 64
++_LOG = logging.getLogger(__name__)
++# Signed when AUDIT_HMAC_KEY is set: a forged chain_start or an edited line then needs the key.
++_KEY = load_key()
 +_chain_lock = Lock()
 +_chain_hash: str | None = None
 +
@@ -1457,14 +1593,15 @@ index 025c8c3..4ae01d0 100644
 +def _write_record(record: dict, previous: str) -> str:
 +    record["prev"] = previous
 +    canonical = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-+    digest = sha256((previous + canonical).encode("utf-8")).hexdigest()
++    digest = chain_digest(_KEY, previous, canonical)
 +    record["hash"] = digest
 +    _AUDIT.info(json.dumps(record, ensure_ascii=False))
 +    return digest
 +
 +
 +def _start_record() -> dict:
-+    return {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "event": "chain_start"}
++    return {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "event": "chain_start",
++            "signed": _KEY is not None}
 +
 +
 +if hasattr(os, "register_at_fork"):
@@ -1496,12 +1633,15 @@ index 025c8c3..4ae01d0 100644
          # Audit metadata only: never retain request text, identities, or secrets.
          self.audit_events: deque[dict] = deque(maxlen=1000)
          self._audit_lock = Lock()
-@@ -32,21 +95,34 @@ class SessionRiskActions:
+@@ -32,21 +101,41 @@ class SessionRiskActions:
  
      def check_session_risk(self, source: Envelope) -> ActionDecision:
          if self.store.blocked(source.context.session_id):
 +            if self.operations is not None:
-+                self.operations.record("session_lock", reasonCode="DYNAMIC_SESSION_BLOCKED")
++                try:
++                    self.operations.record("session_lock", reasonCode="DYNAMIC_SESSION_BLOCKED")
++                except sqlite3.Error:
++                    _LOG.error("could not store the session lock metric")
              return ActionDecision(Decision.BLOCK, "DYNAMIC_SESSION_BLOCKED")
          return ActionDecision()
  
@@ -1530,7 +1670,11 @@ index 025c8c3..4ae01d0 100644
 +    def _audit(self, source: Envelope, **metadata) -> None:
 +        record = audit_line(source, **metadata)
 +        if self.operations is not None:
-+            self.operations.append(record)
++            try:
++                self.operations.append(record)
++            except sqlite3.Error:
++                # The signed log line above is already written; the request must not fail on the copy.
++                _LOG.error("could not store the operations audit copy")
  
      def registry(self):
          return {"validate_request_context": self.validate_request_context,
@@ -1947,39 +2091,3 @@ index 38a7d8f..97aa771 100644
 +                            self._record("budget_balance", remainingUsd=str(remaining))
 +                        except SecurityError:
 +                            _LOG.error("Could not read budget balance for generation metrics")
-diff --git a/tests/test_marketing_api.py b/tests/test_marketing_api.py
-index 4eb0163..b66c5fa 100644
---- a/tests/test_marketing_api.py
-+++ b/tests/test_marketing_api.py
-@@ -33,7 +33,7 @@ def seed(client, rating=3):
- 
- def test_serving_has_exactly_eleven_operations_and_mvp_factory_stays_three():
-     expected = {("POST", "/api/intakes"), ("GET", "/api/intakes/{intake_id}"),
--        ("POST", "/api/intakes/{intake_id}/guidance"), ("GET", "/health"),
-+        ("POST", "/api/intakes/{intake_id}/guidance"), ("POST", "/api/guidance"), ("GET", "/health"),
-         ("POST", "/api/posts"), ("GET", "/api/posts"), ("GET", "/api/posts/{postId}"),
-         ("POST", "/api/posts/{postId}/reviews"), ("GET", "/api/posts/{postId}/reviews"),
-         ("POST", "/api/posts/{postId}/ai-summary"), ("POST", "/api/reviews/{reviewId}/reply-draft")}
-@@ -43,7 +43,7 @@ def test_serving_has_exactly_eleven_operations_and_mvp_factory_stays_three():
-         assert actual == expected
-         assert client.get("/health").json() == {"status": "ok"}
-     with TestClient(create_app(Settings(_env_file=None, fake_llm=True))) as client:
--        assert len(client.get("/openapi.json").json()["paths"]) == 3
-+        assert len(client.get("/openapi.json").json()["paths"]) == 4
- 
- 
- @pytest.mark.parametrize("backend", BACKENDS)
-diff --git a/tests/test_mvp.py b/tests/test_mvp.py
-index 7fde113..b566db0 100644
---- a/tests/test_mvp.py
-+++ b/tests/test_mvp.py
-@@ -124,7 +124,8 @@ def test_execution_models_and_swagger(client):
-     assert endpoints == {"POST /api/intakes": False, "GET /api/intakes/{intake_id}": False,
-                          "POST /api/intakes/{intake_id}/guidance": True}
-     assert client.get("/docs").status_code == 200
--    assert len(client.get("/openapi.json").json()["paths"]) == 3
-+    # The three practice routes plus the stateless /api/guidance that the deployed box serves.
-+    assert len(client.get("/openapi.json").json()["paths"]) == 4
- 
- 
- def test_repository_concurrent_ids():

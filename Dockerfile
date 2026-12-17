@@ -130,13 +130,16 @@ if [ "$#" -gt 0 ]; then
     guidance_timeout=-Dlegal.guidance.timeout-ms=28000
 fi
 cd /opt/legal/intake
-/opt/legal/venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+# Each side gets only its own secrets: the AI side never sees the web keys, and the web side never
+# sees the audit signing key.
+env -u LEGAL_JWT_SECRET -u LEGAL_ADMIN_PASSWORD -u LEGAL_DB_PATH \
+    /opt/legal/venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
 intake=$!
 # Disable the upstream demo accounts. The signing key and database come from web-store.
 # Spring's own AI paths (direct LLM, NeMo client) point at a closed port, so the only AI route is
 # the loopback call to FastAPI from the receipt page.
 . /opt/legal/web-store
-JWT_SECRET="$web_jwt_secret" /opt/java/openjdk/bin/java \
+JWT_SECRET="$web_jwt_secret" env -u AUDIT_HMAC_KEY /opt/java/openjdk/bin/java \
     -Djava.io.tmpdir=/tmp -Dserver.address=127.0.0.1 -Dserver.port=8080 \
     ${web_db_url:+"-Dspring.datasource.url=$web_db_url"} ${web_db_url:+-Dspring.jpa.hibernate.ddl-auto=update} \
     -Dlegal.demo.admin-enabled=false -Dlegal.demo.accounts-enabled=false \
@@ -165,7 +168,7 @@ fi
 export HOME=/tmp
 cd /opt/legal
 . /opt/legal/web-store
-JWT_SECRET="$web_jwt_secret" exec /opt/java/openjdk/bin/java \
+JWT_SECRET="$web_jwt_secret" exec env -u AUDIT_HMAC_KEY /opt/java/openjdk/bin/java \
     -Djava.io.tmpdir=/tmp -Dserver.address=127.0.0.1 -Dserver.port=8080 \
     ${web_db_url:+"-Dspring.datasource.url=$web_db_url"} ${web_db_url:+-Dspring.jpa.hibernate.ddl-auto=update} \
     -Dlegal.demo.admin-enabled=false -Dlegal.demo.accounts-enabled=false \

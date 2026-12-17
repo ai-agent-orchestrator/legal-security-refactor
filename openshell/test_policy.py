@@ -176,6 +176,8 @@ class StartAppSourceTests(unittest.TestCase):
         self.assertRegex(setup, r"\bREQUIRE_SESSION_ID=true\b")
         # The AI box keeps no intake: client text lives only in the web side's records.
         self.assertRegex(setup, r"\bINTAKE_STORE_ENABLED=false\b")
+        # The audit signing key reaches only the AI side; the web keys reach only Spring.
+        self.assertNotRegex(script, r"(?m)^JWT_SECRET=\S+ (exec )?/opt/java")
         self.assertIn("28000", setup)
         self.assertIn("-Dlegal.guidance.timeout-ms=", script)
 
