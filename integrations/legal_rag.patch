@@ -1233,10 +1233,10 @@ index 0000000..f6509cd
 +            return True
 diff --git a/app/security/redis_admission.py b/app/security/redis_admission.py
 new file mode 100644
-index 0000000..31adce6
+index 0000000..55928ad
 --- /dev/null
 +++ b/app/security/redis_admission.py
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,113 @@
 +"""Shared generation admission for Redis-backed workers."""
 +import asyncio
 +from contextlib import asynccontextmanager
@@ -1271,6 +1271,14 @@ index 0000000..31adce6
 +redis.call('PEXPIRE', KEYS[2], waiting_ms)
 +return 0
 +"""
++_HEARTBEAT = """
++local time = redis.call('TIME')
++local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
++if not redis.call('ZSCORE', KEYS[1], ARGV[1]) then return 0 end
++redis.call('ZADD', KEYS[1], 'XX', now + tonumber(ARGV[2]), ARGV[1])
++redis.call('PEXPIRE', KEYS[1], ARGV[2])
++return 1
++"""
 +_RELEASE = """
 +redis.call('ZREM', KEYS[1], ARGV[1])
 +redis.call('ZREM', KEYS[2], ARGV[1])
@@ -1291,6 +1299,17 @@ index 0000000..31adce6
 +        self._waiting_ms = ceil((timeout + 0.5) * 1000)
 +        self._keys = (namespace + ":active", namespace + ":waiting")
 +        self.active = 0
++
++    async def _heartbeat(self, token: str) -> None:
++        interval = self._active_ms / 3000
++        while True:
++            await asyncio.sleep(interval)
++            try:
++                if not await self.client.eval(_HEARTBEAT, 1, self._keys[0], token, self._active_ms):
++                    _LOG.warning("Redis admission slot expired before its call finished")
++                    return
++            except RedisError:
++                _LOG.warning("Redis admission heartbeat failed; the slot may expire")
 +
 +    @asynccontextmanager
 +    async def lease(self, wait: bool = True):
@@ -1315,7 +1334,13 @@ index 0000000..31adce6
 +                raise SecurityError("GENERATION_CAPACITY_EXCEEDED") from None
 +            except RedisError:
 +                raise SecurityError("STATE_STORE_UNAVAILABLE", 503) from None
-+            yield
++            # A live worker keeps its slot however long the call takes; only a stopped worker's
++            # slot runs out and is reclaimed.
++            heartbeat = asyncio.create_task(self._heartbeat(token))
++            try:
++                yield
++            finally:
++                heartbeat.cancel()
 +        finally:
 +            if acquired:
 +                self.active -= 1
@@ -1327,10 +1352,10 @@ index 0000000..31adce6
 +                _LOG.warning("Redis admission release failed; the lease will expire")
 diff --git a/app/security/redis_stores.py b/app/security/redis_stores.py
 new file mode 100644
-index 0000000..36a185d
+index 0000000..dcd0096
 --- /dev/null
 +++ b/app/security/redis_stores.py
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,225 @@
 +"""Redis implementations for the single-server state backend."""
 +
 +from collections.abc import Callable
@@ -1348,11 +1373,27 @@ index 0000000..36a185d
 +
 +
 +BUDGET_TTL = 48 * 60 * 60
++# A paid call settles within its generation timeout (seconds); after this a reservation is abandoned.
++RESERVATION_DEADLINE_MS = 300_000
++OPEN_RESERVATIONS = "legal:v1:budget:open"
 +RATE_TTL_MS = 120_000
 +NANODOLLARS = Decimal(10**9)
 +MAX_MONEY_UNITS = 2**52 - 1
 +
 +_RESERVE = """
++local stamp = redis.call('TIME')
++local now = tonumber(stamp[1]) * 1000 + math.floor(tonumber(stamp[2]) / 1000)
++-- A reservation still OPEN after its deadline belongs to a worker that stopped before settling.
++-- Close a few per call as ABANDONED and keep their charge: the model may have been paid already.
++for _, stale in ipairs(redis.call('ZRANGEBYSCORE', KEYS[4], '-inf', now, 'LIMIT', 0, 20)) do
++    local record = 'legal:v1:budget:reservation:' .. stale
++    if redis.call('HGET', record, 'state') == 'OPEN' then
++        redis.call('HSET', record, 'state', 'ABANDONED')
++        redis.call('INCR', KEYS[5])
++        redis.call('EXPIRE', KEYS[5], ARGV[4])
++    end
++    redis.call('ZREM', KEYS[4], stale)
++end
 +local amount = tonumber(ARGV[1])
 +local total = tonumber(redis.call('GET', KEYS[1]) or '0')
 +if total + amount > tonumber(ARGV[2]) then return 0 end
@@ -1369,6 +1410,8 @@ index 0000000..36a185d
 +end
 +redis.call('HSET', KEYS[3], 'global', KEYS[1], 'owner', KEYS[2], 'amount', ARGV[1], 'state', 'OPEN')
 +redis.call('EXPIRE', KEYS[3], ARGV[4])
++redis.call('ZADD', KEYS[4], now + tonumber(ARGV[5]), ARGV[6])
++redis.call('EXPIRE', KEYS[4], ARGV[4])
 +return 1
 +"""
 +
@@ -1385,6 +1428,7 @@ index 0000000..36a185d
 +    redis.call('INCRBY', owner_key, delta)
 +end
 +redis.call('HSET', KEYS[1], 'state', ARGV[1])
++redis.call('ZREM', KEYS[2], ARGV[3])
 +return 1
 +"""
 +
@@ -1456,8 +1500,10 @@ index 0000000..36a185d
 +        limit: Decimal,
 +        owner_limit: Decimal | None = None,
 +        clock: Callable[[], datetime] = lambda: datetime.now(KST),
++        deadline_ms: int = RESERVATION_DEADLINE_MS,
 +    ):
 +        self._client = client
++        self._deadline_ms = deadline_ms
 +        self._limit = _money_units(limit, ROUND_FLOOR)
 +        self._owner_limit = "" if owner_limit is None else _money_units(owner_limit, ROUND_FLOOR)
 +        self._clock = clock
@@ -1470,8 +1516,9 @@ index 0000000..36a185d
 +        key = uuid4().hex
 +        units = _money_units(amount, ROUND_CEILING)
 +        reserved = _redis_call(
-+            self._client.eval, _RESERVE, 3, self._key(None, day), self._key(owner, day),
-+            f"legal:v1:budget:reservation:{key}", units, self._limit, self._owner_limit, BUDGET_TTL,
++            self._client.eval, _RESERVE, 5, self._key(None, day), self._key(owner, day),
++            f"legal:v1:budget:reservation:{key}", OPEN_RESERVATIONS, f"legal:v1:budget:abandoned:{day}",
++            units, self._limit, self._owner_limit, BUDGET_TTL, self._deadline_ms, key,
 +        )
 +        return key if reserved else None
 +
@@ -1479,7 +1526,13 @@ index 0000000..36a185d
 +        if state not in {"REPORTED", "ESTIMATED", "RELEASED"}:
 +            raise ValueError("invalid settlement")
 +        units = "" if actual is None else _money_units(actual, ROUND_CEILING)
-+        return bool(_redis_call(self._client.eval, _SETTLE, 1, f"legal:v1:budget:reservation:{key}", state, units))
++        return bool(_redis_call(self._client.eval, _SETTLE, 2, f"legal:v1:budget:reservation:{key}",
++                                OPEN_RESERVATIONS, state, units, key))
++
++    def abandoned_today(self) -> int:
++        """Reservations closed today because their worker never settled them (charge kept)."""
++        day = self._clock().astimezone(KST).date().isoformat()
++        return int(_redis_call(self._client.get, f"legal:v1:budget:abandoned:{day}") or 0)
 +
 +    def spent_today(self, owner: str | None = None) -> Decimal:
 +        day = self._clock().astimezone(KST).date().isoformat()

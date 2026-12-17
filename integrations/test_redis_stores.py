@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import asyncio
 import os
+import time
 import sys
 import unittest
 from urllib.parse import urlsplit
@@ -103,6 +104,21 @@ class RedisStateTest(unittest.TestCase):
             with self.assertRaisesRegex(SecurityError, "RISK_STORE_CAPACITY_EXCEEDED"):
                 store.record("other", "d", "input", "TEST")
 
+    def test_abandoned_reservation_keeps_its_charge_and_is_counted(self):
+        from app.security.redis_stores import OPEN_RESERVATIONS, RedisBudgetStore
+
+        store = RedisBudgetStore(self.client, Decimal("1"), None, lambda: self.now, deadline_ms=1)
+        settled = store.reserve(Decimal("0.10"))
+        self.assertTrue(store.settle(settled, "RELEASED"))
+        self.assertIsNone(self.client.zscore(OPEN_RESERVATIONS, settled))
+        stale = store.reserve(Decimal("0.30"))
+        time.sleep(0.02)
+        self.assertIsNotNone(store.reserve(Decimal("0.01")))
+        self.assertEqual(store.abandoned_today(), 1)
+        self.assertEqual(self.client.hget(f"legal:v1:budget:reservation:{stale}", "state"), b"ABANDONED")
+        self.assertFalse(store.settle(stale, "RELEASED"))
+        self.assertEqual(store.spent_today(), Decimal("0.31"))
+
     def test_concurrent_reserve_never_exceeds_limit(self):
         with ThreadPoolExecutor(max_workers=12) as pool:
             reservations = list(pool.map(
@@ -199,6 +215,24 @@ class RedisAdmissionTest(unittest.IsolatedAsyncioTestCase):
         finally:
             for holder in holders:
                 await holder.__aexit__(None, None, None)
+        async with second.lease(wait=False):
+            self.assertEqual(second.active, 1)
+
+    async def test_heartbeat_keeps_a_long_call_in_its_slot(self):
+        from app.security.decisions import SecurityError
+        from app.security.redis_admission import RedisAdmissionManager
+
+        namespace = "legal:test:heartbeat:" + uuid4().hex
+        first, second = (RedisAdmissionManager(client, 1, 1, 1, 0.4, namespace=namespace)
+                         for client in self.clients)
+        first._active_ms = second._active_ms = 300
+        async with first.lease():
+            await asyncio.sleep(0.9)
+            self.assertIsNotNone(await self.clients[1].zscore(first._keys[0], next(iter(
+                await self.clients[1].zrange(first._keys[0], 0, -1)))))
+            with self.assertRaises(SecurityError):
+                async with second.lease(wait=False):
+                    self.fail("a live call lost its slot")
         async with second.lease(wait=False):
             self.assertEqual(second.active, 1)
 
