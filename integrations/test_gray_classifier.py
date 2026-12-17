@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, patch
 from app.core.config import Settings
 from app.main import create_app
 from app.security.context import Envelope, RequestContext
-from app.security.decisions import PolicyBlocked
+from app.security.admission import AdmissionManager
+from app.security.decisions import PolicyBlocked, SecurityError
 from app.security.gray_classifier import FakeGrayZoneClassifier
 from app.security.nemo_adapter import NemoAdapter
 from app.security.policy_actions import policy_registry
@@ -72,6 +73,28 @@ class GrayZoneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await protect(target, WEAK)).text, WEAK)
         self.assertIn("GRAY_ZONE_TIMEOUT", "".join(audit.output))
         self.assertFalse(store.blocked("gray-session"))
+
+    async def test_busy_slots_skip_the_classifier_and_keep_the_rule_result(self):
+        class Busy:
+            async def classify(self, text):
+                raise SecurityError("GENERATION_CAPACITY_EXCEEDED")
+
+        target, store = guard(Busy())
+        with self.assertLogs("legal.audit") as audit:
+            self.assertEqual((await protect(target, WEAK)).text, WEAK)
+        self.assertIn("GRAY_ZONE_BUSY", "".join(audit.output))
+        self.assertFalse(store.blocked("gray-session"))
+
+    async def test_no_wait_lease_never_queues_or_takes_a_waiter_seat(self):
+        admission = AdmissionManager(1, 1, 5)
+        async with admission.lease():
+            with self.assertRaises(SecurityError) as error:
+                async with admission.lease(wait=False):
+                    self.fail("a busy slot must not be taken")
+            self.assertEqual(error.exception.code, "GENERATION_CAPACITY_EXCEEDED")
+            self.assertEqual(admission.waiting, 0)
+        async with admission.lease(wait=False):
+            self.assertEqual(admission.active, 1)
 
     async def test_exception_keeps_rule_result(self):
         classifier = AsyncMock()

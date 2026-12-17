@@ -73,7 +73,7 @@ class PlanBGatewayClassifierTest(unittest.IsolatedAsyncioTestCase):
             calls.call.return_value = response
             self.assertEqual(await classifier.classify_envelope(masked), expected)
         self.assertEqual(calls.call.await_args.args[:2], (masked, client))
-        self.assertEqual(calls.call.await_args.kwargs, {"check_rate": False})
+        self.assertEqual(calls.call.await_args.kwargs, {"check_rate": False, "wait": False})
 
 
     async def test_configured_gateway_uses_sdk_only_for_masked_weak_input(self):

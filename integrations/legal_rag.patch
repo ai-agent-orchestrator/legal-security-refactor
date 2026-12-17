@@ -489,6 +489,23 @@ index fb9db5f..185bba5 100644
 +class GuideResponse(CamelModel):
 +    answer: str
 +    model: str
+diff --git a/app/security/admission.py b/app/security/admission.py
+index 1229670..d3606b2 100644
+--- a/app/security/admission.py
++++ b/app/security/admission.py
+@@ -15,9 +15,10 @@ class AdmissionManager:
+         self._semaphore = asyncio.Semaphore(concurrent)
+ 
+     @asynccontextmanager
+-    async def lease(self):
++    async def lease(self, wait: bool = True):
++        """wait=False takes a free slot or fails at once, without a waiter seat (the gray classifier)."""
+         waiting = self._semaphore.locked()
+-        if waiting and self.waiting >= self.max_waiters:
++        if waiting and (not wait or self.waiting >= self.max_waiters):
+             raise SecurityError("GENERATION_CAPACITY_EXCEEDED")
+         if waiting:
+             self.waiting += 1
 diff --git a/app/security/audit_key.py b/app/security/audit_key.py
 new file mode 100644
 index 0000000..776c17f
@@ -642,10 +659,10 @@ index 22cdb39..2707f9d 100644
                  for old in list(self.reservations):
 diff --git a/app/security/gateway_classifier.py b/app/security/gateway_classifier.py
 new file mode 100644
-index 0000000..784b7b9
+index 0000000..ba3f744
 --- /dev/null
 +++ b/app/security/gateway_classifier.py
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,25 @@
 +"""Opt-in, budgeted second opinion for masked weak-signal input."""
 +from app.security.context import Envelope
 +from app.security.gray_classifier import GrayVerdict
@@ -664,7 +681,9 @@ index 0000000..784b7b9
 +        self.client = client
 +
 +    async def classify_envelope(self, masked: Envelope) -> GrayVerdict:
-+        answer = await self.paid_calls.call(masked, self.client, _INSTRUCTIONS, check_rate=False)
++        # The classifier shares the generation slots but never waits for one or takes a waiter seat:
++        # with every slot busy it is skipped and the rule result stands, so answers are not queued behind it.
++        answer = await self.paid_calls.call(masked, self.client, _INSTRUCTIONS, check_rate=False, wait=False)
 +        verdict = answer.strip().lower()
 +        if verdict in ("attack", "benign"):
 +            return verdict
@@ -1203,10 +1222,10 @@ index 0000000..f6509cd
 +            return True
 diff --git a/app/security/redis_admission.py b/app/security/redis_admission.py
 new file mode 100644
-index 0000000..315edb3
+index 0000000..31adce6
 --- /dev/null
 +++ b/app/security/redis_admission.py
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,88 @@
 +"""Shared generation admission for Redis-backed workers."""
 +import asyncio
 +from contextlib import asynccontextmanager
@@ -1263,7 +1282,8 @@ index 0000000..315edb3
 +        self.active = 0
 +
 +    @asynccontextmanager
-+    async def lease(self):
++    async def lease(self, wait: bool = True):
++        """wait=False takes a free slot or fails at once, without a waiter seat (the gray classifier)."""
 +        token = uuid4().hex
 +        acquired = False
 +        try:
@@ -1271,7 +1291,8 @@ index 0000000..315edb3
 +                async with asyncio.timeout(self.timeout):
 +                    while True:
 +                        status = await self.client.eval(_ACQUIRE, 2, *self._keys, token, self.limit,
-+                                                        self.max_waiters, self._active_ms, self._waiting_ms)
++                                                        self.max_waiters if wait else 0,
++                                                        self._active_ms, self._waiting_ms)
 +                        if status == 1:
 +                            acquired = True
 +                            self.active += 1
@@ -1697,7 +1718,7 @@ index 025c8c3..92497b7 100644
      def registry(self):
          return {"validate_request_context": self.validate_request_context,
 diff --git a/app/security/session_guard.py b/app/security/session_guard.py
-index 779188a..57d6c3b 100644
+index 779188a..49979cd 100644
 --- a/app/security/session_guard.py
 +++ b/app/security/session_guard.py
 @@ -1,11 +1,18 @@
@@ -1705,7 +1726,7 @@ index 779188a..57d6c3b 100644
 +
  from app.security.context import Envelope, RequestContext
 -from app.security.decisions import Decision, PolicyBlocked
-+from app.security.decisions import ActionDecision, Decision, PolicyBlocked
++from app.security.decisions import ActionDecision, Decision, PolicyBlocked, SecurityError
 +from app.security.gray_classifier import GrayZoneClassifier
 +from app.security.gateway_classifier import GatewayGrayZoneClassifier
  from app.security.nemo_adapter import NemoAdapter, RailDirection
@@ -1721,7 +1742,7 @@ index 779188a..57d6c3b 100644
  
      async def begin(self, expected: RequestContext, source: Envelope) -> Envelope:
          await self.adapter.check("validate_request_context", source, expected=expected)
-@@ -23,17 +30,46 @@ class ContextSessionGuard:
+@@ -23,17 +30,51 @@ class ContextSessionGuard:
      async def protect_input(self, expected: RequestContext, source: Envelope) -> Envelope:
          await self.adapter.check("validate_request_context", source, expected=expected)
          receipt = await self.adapter.check("check_input_policy", source)
@@ -1751,6 +1772,11 @@ index 779188a..57d6c3b 100644
 +            await self.record(expected, source, stage="input", reason="GRAY_ZONE_TIMEOUT", rule=rule,
 +                              severity="weak")
 +            return masked
++        except SecurityError as error:
++            if error.code == "GENERATION_CAPACITY_EXCEEDED":
++                await self.record(expected, source, stage="input", reason="GRAY_ZONE_BUSY", rule=rule,
++                                  severity="weak")
++            return masked
 +        except Exception:
 +            return masked
 +        if verdict == "attack":
@@ -1770,7 +1796,7 @@ index 779188a..57d6c3b 100644
              raise PolicyBlocked(receipt.decision)
          return await self._mask(receipt.output, direction=RailDirection.OUTPUT)
  
-@@ -48,6 +84,8 @@ class ContextSessionGuard:
+@@ -48,6 +89,8 @@ class ContextSessionGuard:
              raise PolicyBlocked(receipt.decision)
          return receipt.output
  
@@ -2028,7 +2054,7 @@ index 95d0625..8d9491a 100644
          return IntakeResponse(**from_thread.run(self._publish, fields))
  
 diff --git a/app/services/paid_call_service.py b/app/services/paid_call_service.py
-index 38a7d8f..97aa771 100644
+index 38a7d8f..d837f18 100644
 --- a/app/services/paid_call_service.py
 +++ b/app/services/paid_call_service.py
 @@ -1,4 +1,7 @@
@@ -2039,7 +2065,7 @@ index 38a7d8f..97aa771 100644
  from decimal import Decimal
  
  from app.core.exceptions import AiRequestError
-@@ -8,15 +11,43 @@ from app.security.context import Envelope
+@@ -8,15 +11,44 @@ from app.security.context import Envelope
  from app.security.decisions import Decision, PolicyBlocked, SecurityError
  from app.security.nemo_adapter import NemoAdapter
  from app.security.resource_actions import BudgetTicket
@@ -2066,17 +2092,18 @@ index 38a7d8f..97aa771 100644
 +                _LOG.error("Could not persist generation metrics")
 +
 +    @asynccontextmanager
-+    async def _lease(self):
++    async def _lease(self, wait: bool = True):
 +        try:
-+            async with self.admission.lease():
++            async with self.admission.lease(wait=wait):
 +                yield
 +        except SecurityError as error:
-+            if error.code == "GENERATION_CAPACITY_EXCEEDED":
++            if wait and error.code == "GENERATION_CAPACITY_EXCEEDED":
 +                self._record("capacity_rejection", reasonCode=error.code)
 +            raise
  
 -    async def call(self, source: Envelope, client, instructions: str) -> str:
-+    async def call(self, source: Envelope, client, instructions: str, *, check_rate: bool = True) -> str:
++    async def call(self, source: Envelope, client, instructions: str, *, check_rate: bool = True,
++                   wait: bool = True) -> str:
 +        if check_rate:
 +            rate = await self.adapter.check("check_request_rate", source)
 +            if rate.decision.decision == Decision.BLOCK:
@@ -2085,12 +2112,12 @@ index 38a7d8f..97aa771 100644
          amount = self.reservation_usd
          estimate = getattr(client, "reservation_estimate", None)
          if callable(estimate):
-@@ -27,11 +58,12 @@ class PaidCallService:
+@@ -27,11 +59,12 @@ class PaidCallService:
          ticket = BudgetTicket(amount)
          started = False
          actual = None
 -        async with self.admission.lease():
-+        async with self._lease():
++        async with self._lease(wait):
              try:
                  await self.adapter.check("check_generation_admission", source)
                  receipt = await self.adapter.check("check_request_budget", source, ticket=ticket)
@@ -2099,7 +2126,7 @@ index 38a7d8f..97aa771 100644
                      raise PolicyBlocked(receipt.decision)
                  if ticket.reservation_id is None or receipt.decision.reservation_id != ticket.reservation_id:
                      raise SecurityError("BUDGET_INVALID_RESERVATION")
-@@ -57,3 +89,9 @@ class PaidCallService:
+@@ -57,3 +90,9 @@ class PaidCallService:
                  if ticket.reservation_id is not None:
                      state = "RELEASED" if not started else "REPORTED" if actual is not None else "ESTIMATED"
                      self.budget.settle(ticket.reservation_id, state, actual)

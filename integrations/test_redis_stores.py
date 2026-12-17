@@ -181,6 +181,27 @@ class RedisAdmissionTest(unittest.IsolatedAsyncioTestCase):
             if not pending.done():
                 await pending
 
+    async def test_no_wait_lease_fails_at_once_when_slots_are_full(self):
+        from app.security.decisions import SecurityError
+
+        first, second = self.managers
+        holders = [first.lease() for _ in range(4)]
+        for holder in holders:
+            await holder.__aenter__()
+        try:
+            started = asyncio.get_running_loop().time()
+            with self.assertRaises(SecurityError) as error:
+                async with second.lease(wait=False):
+                    self.fail("a full set of slots must not be passed")
+            self.assertEqual(error.exception.code, "GENERATION_CAPACITY_EXCEEDED")
+            self.assertLess(asyncio.get_running_loop().time() - started, 0.3)
+            self.assertEqual(await self.clients[1].zcard(first._keys[1]), 0)
+        finally:
+            for holder in holders:
+                await holder.__aexit__(None, None, None)
+        async with second.lease(wait=False):
+            self.assertEqual(second.active, 1)
+
     async def test_cancelled_lease_releases_its_slot(self):
         first, second = self.managers
         started = asyncio.Event()

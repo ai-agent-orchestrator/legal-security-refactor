@@ -120,6 +120,9 @@ if [ "$#" -gt 0 ]; then
     fi
     export FAKE_LLM=false OPENAI_BASE_URL=https://inference.local/v1
     # Model slots per box. The default stays 4 until a real-model run measures more; waiters are twice the slots.
+    # With the gateway gray classifier on, a weak-signal request uses a slot twice (classifier, then answer);
+    # the classifier never waits for a slot, so when all are busy it is skipped (GRAY_ZONE_BUSY in the audit).
+    # Count those classifier calls when a load run sizes this value.
     slots="${LEGAL_GENERATION_SLOTS:-4}"
     case "$slots" in ''|*[!0-9]*) echo "LEGAL_GENERATION_SLOTS must be a number from 1 to 64" >&2; exit 2;; esac
     if [ "$slots" -lt 1 ] || [ "$slots" -gt 64 ]; then
@@ -193,6 +196,9 @@ if [ "$#" -gt 0 ]; then
     fi
     export FAKE_LLM=false OPENAI_BASE_URL=https://inference.local/v1
     # Model slots per box. The default stays 4 until a real-model run measures more; waiters are twice the slots.
+    # With the gateway gray classifier on, a weak-signal request uses a slot twice (classifier, then answer);
+    # the classifier never waits for a slot, so when all are busy it is skipped (GRAY_ZONE_BUSY in the audit).
+    # Count those classifier calls when a load run sizes this value.
     slots="${LEGAL_GENERATION_SLOTS:-4}"
     case "$slots" in ''|*[!0-9]*) echo "LEGAL_GENERATION_SLOTS must be a number from 1 to 64" >&2; exit 2;; esac
     if [ "$slots" -lt 1 ] || [ "$slots" -gt 64 ]; then
