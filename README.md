@@ -2,18 +2,15 @@
 
 ## 리팩터 결과 정리표
 
-A안 구현 브랜치의 결과입니다. 수치는 합성 회귀 세트와 CI 기준입니다. [A안 구현 커밋](https://github.com/ai-agent-orchestrator/legal-security-refactor/commit/9c643a8) · [A안 CI](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099)
-
-| 영역 | 리팩터 결과 | 검증 근거 |
+| 검수 항목 | 리팩터 전 | A안 · 리팩터 + NemoClaw |
 |---|---|---|
-| 접근 권한·사건 격리 | Spring 인증을 경유하고 FastAPI 8000은 박스 내부 loopback에 바인딩. 고정 admin 계정은 박스 실행에서 비활성화 | CI에서 미인증 요청 401, 다른 사용자 사건 조회 404 확인 |
-| 입력·세션 보호 | 강한 신호만 위험 점수에 누적. 마지막 위험 사건부터 15분 잠금 | 합성 세트의 정상 입력 오탐 11/40 → 0/40, 공격 변형 누락 12/30 → 0/30 |
-| RAG·출력 검증 | 온톨로지로 안내문 후보를 고르고 실제 인용한 출처만 표시. 지어낸 인용과 카나리 유출 차단 | 정상 안내 출력 오탐 4/4 → 0/4, 인용·참조 차단 회귀 시험 통과 |
-| 자원·감사 | Spring 안내 응답 대기 35초 및 실패 안내. 요청 원문을 제외한 JSON 감사 기록 추가 | A안 자원·감사 회귀 시험 통과 |
-| NemoClaw·OpenShell 격리 | 한 박스에서 Spring과 FastAPI를 실행. 외부 송신 차단, UID 10001, 앱 경로 읽기 전용 정책 | Docker CI에서 격리 확인. 실제 OpenShell 게이트웨이의 Landlock·포워딩 실측은 대기 |
-| 빌드·인수 | React·Spring·FastAPI 빌드와 로그인→안내→차단 회귀 검증 | FastAPI 원본 216건, 통합 27건, Spring 282건 통과 |
+| 접근·사건 격리 | FastAPI 8000이 호스트에 노출 | 8000 내부 전용 · 타 사용자 사건 **404** |
+| Spring→FastAPI | 화면과 AI 안내 연결 단절 | 로그인→안내→차단 **CI 통과** |
+| 문서·인용 | 검색 결과 전체를 출처로 표시 | 실제 인용만 표시 · 근거 없는 인용 차단 |
+| 입력·출력 | 입력 오탐 **11/40**, 공격 누락 **12/30**, 출력 오탐 **4/4** | 같은 합성 세트에서 각각 **0/40**, **0/30**, **0/4** |
+| 실행 경계 | 두 박스 연결 실패 · 하드닝 설정 누락 | 한 박스·송신 차단 정책 · Docker 격리 확인 |
 
-[보안 검수와 리팩터 상세](docs/SECURITY_REVIEW_AND_REFACTOR.md) · [6 layer 튜닝 결과](docs/SIX_LAYER_TUNING_RESULT.md)
+수치는 합성 회귀 세트입니다. 실제 OpenShell 격리 실측은 확인 대기입니다. [리팩터 검수 상세](docs/SECURITY_REVIEW_AND_REFACTOR.md) · [A안 CI](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099)
 
 <!-- docs:start -->
 ## 문서 진행표
