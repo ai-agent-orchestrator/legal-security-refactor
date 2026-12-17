@@ -201,10 +201,10 @@ index 52930d7..334f0cd 100644
          this.requestHash = requestHash;
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 new file mode 100644
-index 0000000..fd3a42b
+index 0000000..38a7f23
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,180 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import org.springframework.beans.factory.annotation.Autowired;
@@ -215,6 +215,9 @@ index 0000000..fd3a42b
 +import org.springframework.web.client.HttpClientErrorException;
 +import org.springframework.web.client.RestClient;
 +
++import java.net.InetAddress;
++import java.net.URI;
++import java.net.UnknownHostException;
 +import java.net.http.HttpClient;
 +import java.nio.charset.StandardCharsets;
 +import java.time.Duration;
@@ -238,7 +241,7 @@ index 0000000..fd3a42b
 +    private final RestClient restClient;
 +
 +    FastApiGuidanceClient(RestClient.Builder builder, String baseUrl, long timeoutMs) {
-+        this(builder, baseUrl, timeoutMs, "");
++        this(builder, baseUrl, timeoutMs, "", false);
 +    }
 +
 +    @Autowired
@@ -246,12 +249,14 @@ index 0000000..fd3a42b
 +            RestClient.Builder builder,
 +            @Value("${legal.guidance.base-url:}") String baseUrl,
 +            @Value("${legal.guidance.timeout-ms:35000}") long timeoutMs,
-+            @Value("${LEGAL_SPLIT_BRIDGE_TOKEN:}") String bridgeToken
++            @Value("${LEGAL_SPLIT_BRIDGE_TOKEN:}") String bridgeToken,
++            @Value("${legal.guidance.allow-plain-http:false}") boolean allowPlainHttp
 +    ) {
 +        if (baseUrl == null || baseUrl.isBlank()) {
 +            this.restClient = null;
 +            return;
 +        }
++        requireSafeAddress(baseUrl, allowPlainHttp);
 +        // HTTP/1.1 only: the JDK client's default h2c upgrade is rejected by uvicorn.
 +        // FastAPI waits up to 30 seconds for the model, so Spring waits 35: otherwise Spring gives up first,
 +        // the user sees the fallback, and FastAPI keeps generating and spending. Loopback connects fast.
@@ -264,6 +269,48 @@ index 0000000..fd3a42b
 +            configured.defaultHeader("X-Legal-Bridge-Token", bridgeToken);
 +        }
 +        this.restClient = configured.build();
++    }
++
++    /**
++     * The masked statement and the bridge token travel on this link, so a remote AI box must be
++     * reached over https. Plain http is for loopback, or for a private container network that the
++     * operator names on purpose (legal.guidance.allow-plain-http=true).
++     */
++    static void requireSafeAddress(String baseUrl, boolean allowPlainHttp) {
++        URI uri;
++        try {
++            uri = URI.create(baseUrl.trim());
++        } catch (IllegalArgumentException exception) {
++            throw new IllegalStateException("legal.guidance.base-url is not a valid address");
++        }
++        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
++        String host = uri.getHost();
++        if (host == null || !(scheme.equals("https") || scheme.equals("http"))) {
++            throw new IllegalStateException("legal.guidance.base-url must be an http or https address");
++        }
++        if (uri.getUserInfo() != null) {
++            throw new IllegalStateException("legal.guidance.base-url must not carry a user name or password");
++        }
++        if (scheme.equals("https") || allowPlainHttp || isLoopback(host)) {
++            return;
++        }
++        throw new IllegalStateException("A remote AI box needs an https legal.guidance.base-url");
++    }
++
++    private static boolean isLoopback(String host) {
++        String bare = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
++        if (bare.equalsIgnoreCase("localhost")) {
++            return true;
++        }
++        // Only literal addresses are judged here, so no name lookup leaves the box.
++        if (!bare.matches("[0-9.]+|[0-9a-fA-F:]+")) {
++            return false;
++        }
++        try {
++            return InetAddress.getByName(bare).isLoopbackAddress();
++        } catch (UnknownHostException exception) {
++            return false;
++        }
 +    }
 +
 +    /** True when a FastAPI address is set, so an empty answer means the AI guidance failed. */
@@ -1809,10 +1856,10 @@ index 0000000..e5f3ca0
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
 new file mode 100644
-index 0000000..c7913df
+index 0000000..5d995d6
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,130 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import com.sun.net.httpserver.HttpServer;
@@ -1926,6 +1973,21 @@ index 0000000..c7913df
 +
 +    private FastApiGuidanceClient client(String baseUrl) {
 +        return new FastApiGuidanceClient(RestClient.builder(), baseUrl, 3000);
++    }
++
++    @Test
++    void remoteAiBoxNeedsHttpsUnlessPlainHttpIsNamed() {
++        FastApiGuidanceClient.requireSafeAddress("http://127.0.0.1:8000", false);
++        FastApiGuidanceClient.requireSafeAddress("http://localhost:8000", false);
++        FastApiGuidanceClient.requireSafeAddress("http://[::1]:8000", false);
++        FastApiGuidanceClient.requireSafeAddress("https://ai.example.internal", false);
++        FastApiGuidanceClient.requireSafeAddress("http://plan-b-ai:8000", true);
++        for (String address : java.util.List.of("http://plan-b-ai:8000", "http://10.0.0.5:8000",
++                "http://127.0.0.1.example.com", "ftp://127.0.0.1", "https://user:pw@ai.example.internal")) {
++            org.assertj.core.api.Assertions.assertThatThrownBy(
++                            () -> FastApiGuidanceClient.requireSafeAddress(address, false))
++                    .as(address).isInstanceOf(IllegalStateException.class);
++        }
 +    }
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/DemoAccountsSwitchTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/DemoAccountsSwitchTest.java

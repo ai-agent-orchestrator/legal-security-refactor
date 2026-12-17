@@ -81,6 +81,29 @@ class StatelessGuidanceTest(unittest.TestCase):
             self.assertEqual(calls.call_count, 2)
 
 
+class BridgeTokenRotationTest(unittest.TestCase):
+    CURRENT = "c" * 32
+    UPCOMING = "n" * 32
+
+    def test_current_and_next_tokens_pass_and_others_do_not(self):
+        settings = Settings(fake_llm=True, legal_split_bridge_token=self.CURRENT,
+                            legal_split_bridge_token_next=self.UPCOMING)
+        with TestClient(create_app(settings)) as client:
+            for token, refused in ((self.CURRENT, False), (self.UPCOMING, False), ("x" * 32, True), ("", True)):
+                with self.subTest(token=token[:1]):
+                    headers = {"X-Legal-Bridge-Token": token} if token else {}
+                    status = client.get("/api/intakes", headers=headers).status_code
+                    self.assertEqual(refused, status == 403, status)
+
+    def test_next_token_alone_or_short_is_refused_at_start(self):
+        for settings in (Settings(fake_llm=True, legal_split_bridge_token_next=self.UPCOMING),
+                         Settings(fake_llm=True, legal_split_bridge_token=self.CURRENT,
+                                  legal_split_bridge_token_next="short")):
+            with self.assertRaisesRegex(ValueError, "LEGAL_SPLIT_BRIDGE_TOKEN_NEXT"):
+                with TestClient(create_app(settings)):
+                    pass
+
+
 class GuidanceReplaysTest(unittest.TestCase):
     def test_concurrent_calls_share_one_run(self):
         replays, runs = GuidanceReplays(), []

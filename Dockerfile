@@ -169,6 +169,14 @@ if [ "$#" -gt 0 ] || [ -z "${LEGAL_AI_URL:-}" ] || [ -z "${LEGAL_SPLIT_BRIDGE_TO
     echo "start-web requires LEGAL_AI_URL and LEGAL_SPLIT_BRIDGE_TOKEN" >&2
     exit 2
 fi
+# The web side refuses a plain-http AI address that is not loopback, unless the operator says the
+# link is a private container network (LEGAL_AI_PLAIN_HTTP=private-network).
+plain_http=false
+case "${LEGAL_AI_PLAIN_HTTP:-}" in
+    '') ;;
+    private-network) plain_http=true ;;
+    *) echo "LEGAL_AI_PLAIN_HTTP accepts only private-network" >&2; exit 2 ;;
+esac
 export HOME=/tmp
 cd /opt/legal
 . /opt/legal/web-store
@@ -180,6 +188,7 @@ JWT_SECRET="$web_jwt_secret" exec env -u AUDIT_HMAC_KEY /opt/java/openjdk/bin/ja
     -Dmanagement.endpoints.web.exposure.include=health \
     -Dmanagement.endpoint.health.show-details=never -Dsearch.enabled=false \
     -Dlegal.guidance.base-url="$LEGAL_AI_URL" -Dlegal.guidance.timeout-ms=28000 \
+    -Dlegal.guidance.allow-plain-http="$plain_http" \
     -Dguardrails.base-url=http://127.0.0.1:9 -Dllm.base-url=http://127.0.0.1:9 \
     -jar /opt/legal/legal-web.jar
 START_WEB

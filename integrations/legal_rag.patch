@@ -21,7 +21,7 @@ index 39f716d..94ecd1d 100644
  
      async def ask(self, instructions: str, prompt: str) -> str:
 diff --git a/app/core/config.py b/app/core/config.py
-index 8a45e17..2e0c8ca 100644
+index 8a45e17..2f75b1d 100644
 --- a/app/core/config.py
 +++ b/app/core/config.py
 @@ -3,7 +3,7 @@ from pathlib import Path
@@ -33,7 +33,7 @@ index 8a45e17..2e0c8ca 100644
  from pydantic_settings import BaseSettings, SettingsConfigDict
  
  
-@@ -17,10 +17,21 @@ class Settings(BaseSettings):
+@@ -17,10 +17,22 @@ class Settings(BaseSettings):
      fake_llm_delay_seconds: float = Field(default=0.2, ge=0)
      openai_api_key: SecretStr | None = None
      openai_model: str = "gpt-6-luna"
@@ -49,6 +49,7 @@ index 8a45e17..2e0c8ca 100644
 +    gray_classifier_output_usd_per_million_tokens: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
 +    audit_db_path: Path | None = None
 +    legal_split_bridge_token: SecretStr | None = None
++    legal_split_bridge_token_next: SecretStr | None = None
 +    gray_classifier_timeout_seconds: float = Field(default=0.8, gt=0, allow_inf_nan=False)
 +    state_backend: Literal["memory", "redis"] = "memory"
 +    redis_url: SecretStr | None = None
@@ -56,7 +57,7 @@ index 8a45e17..2e0c8ca 100644
      risk_max_sessions: int = Field(default=1000, ge=1)
      risk_block_threshold: int = Field(default=3, ge=1)
      generation_concurrent: int = Field(default=2, ge=1)
-@@ -28,11 +39,29 @@ class Settings(BaseSettings):
+@@ -28,11 +40,29 @@ class Settings(BaseSettings):
      generation_wait_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
      generation_timeout_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
      budget_limit_usd: Decimal = Field(default=Decimal("1.00"), ge=0, allow_inf_nan=False)
@@ -175,7 +176,7 @@ index 45cc44c..c48817c 100644
      async def handle_ai_error(_: Request, exc: AiRequestError):
          return JSONResponse(status_code=502, content={
 diff --git a/app/main.py b/app/main.py
-index ca10837..13eb693 100644
+index ca10837..ef54c96 100644
 --- a/app/main.py
 +++ b/app/main.py
 @@ -1,14 +1,17 @@
@@ -213,7 +214,7 @@ index ca10837..13eb693 100644
  from app.services.paid_call_service import PaidCallService
  from app.marketing.board_core import BoardStore
  
-@@ -25,33 +33,90 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -25,33 +33,100 @@ def create_app(settings: Settings | None = None) -> FastAPI:
      @asynccontextmanager
      async def lifespan(application: FastAPI):
          config = settings if settings is not None else get_settings()
@@ -239,12 +240,18 @@ index ca10837..13eb693 100644
 -        try:
 +        token = config.legal_split_bridge_token
 +        application.state.bridge_token = token.get_secret_value().encode() if token is not None else None
++        # Rotation: the AI box also takes LEGAL_SPLIT_BRIDGE_TOKEN_NEXT while the web box moves to it.
++        upcoming = config.legal_split_bridge_token_next
++        application.state.bridge_token_next = upcoming.get_secret_value().encode() if upcoming is not None else None
 +        application.state.require_session_id = config.require_session_id
 +        application.state.intake_store_enabled = config.intake_store_enabled
 +        application.state.guidance_replays = GuidanceReplays(config.guidance_replay_seconds,
 +                                                             config.guidance_replay_entries)
 +        if application.state.bridge_token is not None and len(application.state.bridge_token) < 32:
 +            raise ValueError("LEGAL_SPLIT_BRIDGE_TOKEN requires at least 32 bytes")
++        if application.state.bridge_token_next is not None and (
++                application.state.bridge_token is None or len(application.state.bridge_token_next) < 32):
++            raise ValueError("LEGAL_SPLIT_BRIDGE_TOKEN_NEXT requires LEGAL_SPLIT_BRIDGE_TOKEN and at least 32 bytes")
 +        if not config.fake_llm and (config.input_usd_per_million_tokens is None
 +                                    or config.output_usd_per_million_tokens is None):
 +            raise SecurityError("MODEL_PRICE_NOT_CONFIGURED")
@@ -316,7 +323,11 @@ index ca10837..13eb693 100644
 +        expected = getattr(request.app.state, "bridge_token", None)
 +        if expected is not None:
 +            supplied = request.headers.get("X-Legal-Bridge-Token", "").encode()
-+            if not compare_digest(supplied, expected):
++            upcoming = getattr(request.app.state, "bridge_token_next", None)
++            # Compare against both so the time taken does not say which one matched.
++            current_ok = compare_digest(supplied, expected)
++            next_ok = upcoming is not None and compare_digest(supplied, upcoming)
++            if not (current_ok or next_ok):
 +                return JSONResponse(status_code=403, content={"detail": "Forbidden"})
 +        return await call_next(request)
 +

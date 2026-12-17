@@ -23,11 +23,19 @@ docker run -d --name plan-b-ai --network "$network" --read-only --tmpfs /tmp \
     --env LEGAL_SPLIT_BRIDGE_TOKEN --env AI_BIND=0.0.0.0 --env AUDIT_DB_PATH=/tmp/ops.sqlite \
     --entrypoint /opt/legal/start-ai homework-legal-app:submission
 docker run -d --name plan-b-web --network "$network" --read-only --tmpfs /tmp \
-    --env LEGAL_SPLIT_BRIDGE_TOKEN --env LEGAL_AI_URL=http://plan-b-ai:8000 \
+    --env LEGAL_SPLIT_BRIDGE_TOKEN --env LEGAL_AI_PLAIN_HTTP=private-network --env LEGAL_AI_URL=http://plan-b-ai:8000 \
     --env LEGAL_ADMIN_PASSWORD --env LEGAL_JWT_SECRET --env LEGAL_DB_PATH=/data/legal \
     --mount "source=$volume,target=/data" \
     --entrypoint /opt/legal/start-web homework-legal-app:submission
 test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' plan-b-ai)" = 0
+# A plain-http AI address that is not loopback is refused unless the private network is named.
+if docker run --rm --network "$network" --read-only --tmpfs /tmp \
+    --env LEGAL_SPLIT_BRIDGE_TOKEN --env LEGAL_AI_URL=http://plan-b-ai:8000 \
+    --entrypoint /opt/legal/start-web homework-legal-app:submission >/tmp/plain-http.log 2>&1; then
+    echo "the web box started with a plain-http remote AI address" >&2
+    exit 1
+fi
+grep -q "needs an https legal.guidance.base-url" /tmp/plain-http.log
 VERIFY_PASSWORD=$(openssl rand -hex 8)
 export VERIFY_PASSWORD
 old_token=$(docker exec -i -e VERIFY_PASSWORD -e LEGAL_ADMIN_PASSWORD plan-b-web /opt/legal/venv/bin/python - <<'PY'
