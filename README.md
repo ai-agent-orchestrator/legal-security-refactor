@@ -1,6 +1,8 @@
-<img width="1672" height="941" alt="legal-intake-system-concept" src="https://github.com/user-attachments/assets/3e350db7-088e-4c09-8f66-a504c6b38880" />
+## A안과 A+B안 · security-audit 비교 평가표
 
-## 리팩터 결과 정리표
+**검증 범위:** A안은 합성 회귀 시험, A+B안은 엔진 통합 CI 기준입니다. 실제 OpenShell 운영 환경과 실제 모델의 성능은 실측 대기입니다.
+
+### 리팩터 결과 정리표
 
 | 검수 항목 | 리팩터 전 | A안 · 리팩터 + NemoClaw |
 |---|---|---|
@@ -10,7 +12,17 @@
 | 입력·출력 | 입력 오탐 **11/40**, 공격 누락 **12/30**, 출력 오탐 **4/4** | 같은 합성 세트에서 각각 **0/40**, **0/30**, **0/4** |
 | 실행 경계 | 두 박스 연결 실패 · 하드닝 설정 누락 | 한 박스·송신 차단 정책 · Docker 격리 확인 |
 
-수치는 합성 회귀 세트입니다. 실제 OpenShell 격리 실측은 확인 대기입니다. [리팩터 검수 상세](docs/SECURITY_REVIEW_AND_REFACTOR.md) · [A안 CI](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099)
+### A안 vs A+B안 상용 엔진
+
+| 평가 항목 | A안 | A+B안 · 상용 엔진 |
+|---|---|---|
+| 요청 제어 | 동시 생성 2건으로 제한 | 독립 프로세스 두 개에서 합성 요청 **12건 완료**, 최대 동시 **4건** |
+| 예산 통제 | 호출 전 예약·정산 | 전체·사용자별 일 한도와 한국시간 자정 초기화 검증 |
+| 입력 보안 | 강·약 규칙과 개인정보 마스킹 | 계좌·카드·도로명 마스킹 확대, 약한 신호만 보조 분류 |
+| 모델 연동 | 모의 모델로 안내 경로 검증 | 마스킹 처리와 모의 HTTP 호출 **CI 통과** |
+| 감사 증적 | 요청 원문을 제외한 JSON 로그 | 해시 체인 무결성 검증, 운영 지표 집계 |
+
+[기존 security-audit 평가](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) · [리팩터 검수 상세](docs/SECURITY_REVIEW_AND_REFACTOR.md) · [A안 CI](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099)
 
 <!-- docs:start -->
 ## 문서 진행표
@@ -28,6 +40,8 @@
 | 9 | 진행 현황 | [남은 작업 현황](docs/REMAINING_WORK.md) | v2 | 2026-12-17 | A안 완료 항목과 OpenShell 실측 등 남은 검증 작업 |
 | 10 | 개발환경설정 | [환경설정.md](docs/환경설정.md) | v1 | 2026-12-17 | Windows PowerShell에서 Docker 없이 FastAPI·Spring Boot·React를 실행하는 데 필요한 도구, 로컬 접속 주소, 실행 명령 |
 <!-- docs:end -->
+
+<img width="1672" height="941" alt="legal-intake-system-concept" src="https://github.com/user-attachments/assets/3e350db7-088e-4c09-8f66-a504c6b38880" />
 
 <img width="440" height="440" alt="judge-penguin-samo" src="https://github.com/user-attachments/assets/a13f402e-8dd9-435b-85ad-0c3299c65c86" />
 
