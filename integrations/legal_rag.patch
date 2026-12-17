@@ -21,7 +21,7 @@ index 39f716d..94ecd1d 100644
  
      async def ask(self, instructions: str, prompt: str) -> str:
 diff --git a/app/core/config.py b/app/core/config.py
-index 8a45e17..7fdb1d3 100644
+index 8a45e17..2e0c8ca 100644
 --- a/app/core/config.py
 +++ b/app/core/config.py
 @@ -3,7 +3,7 @@ from pathlib import Path
@@ -56,7 +56,7 @@ index 8a45e17..7fdb1d3 100644
      risk_max_sessions: int = Field(default=1000, ge=1)
      risk_block_threshold: int = Field(default=3, ge=1)
      generation_concurrent: int = Field(default=2, ge=1)
-@@ -28,11 +39,23 @@ class Settings(BaseSettings):
+@@ -28,11 +39,29 @@ class Settings(BaseSettings):
      generation_wait_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
      generation_timeout_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
      budget_limit_usd: Decimal = Field(default=Decimal("1.00"), ge=0, allow_inf_nan=False)
@@ -65,6 +65,12 @@ index 8a45e17..7fdb1d3 100644
 +    # Deployed boxes set this: every intake call must carry X-Session-ID, so no record is left
 +    # without an owner that any other caller could read by guessing its id.
 +    require_session_id: bool = False
++    # Deployed boxes turn this off: Spring keeps the records and FastAPI answers one request at a time,
++    # so no client text stays in the AI box. The lab keeps the /api/intakes store.
++    intake_store_enabled: bool = True
++    # Same Idempotency-Key and body within this window returns the first answer without a second charge.
++    guidance_replay_seconds: int = Field(default=600, ge=1, le=86400)
++    guidance_replay_entries: int = Field(default=2048, ge=16, le=100000)
      generation_reservation_usd: Decimal = Field(default=Decimal("0.01"), gt=0, allow_inf_nan=False)
      # Operator-configured prices; no price or billing accuracy is inferred.
      input_usd_per_million_tokens: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -81,10 +87,10 @@ index 8a45e17..7fdb1d3 100644
  @lru_cache
  def get_settings() -> Settings:
 diff --git a/app/core/exceptions.py b/app/core/exceptions.py
-index 45cc44c..988b078 100644
+index 45cc44c..c48817c 100644
 --- a/app/core/exceptions.py
 +++ b/app/core/exceptions.py
-@@ -11,6 +11,10 @@ class IntakeNotFoundError(Exception):
+@@ -11,6 +11,28 @@ class IntakeNotFoundError(Exception):
          super().__init__(f"접수가 존재하지 않습니다. intakeId={intake_id}")
  
  
@@ -92,10 +98,38 @@ index 45cc44c..988b078 100644
 +    """Raised when REQUIRE_SESSION_ID is on and a call has no X-Session-ID."""
 +
 +
++class IntakeStoreDisabledError(Exception):
++    """Raised on /api/intakes when the box keeps no intake records (INTAKE_STORE_ENABLED=false)."""
++
++
++class IdempotencyConflictError(Exception):
++    """Raised when one Idempotency-Key comes back with a different body."""
++
++
++def blocked_content(exc: PolicyBlocked) -> dict:
++    answer = "보안 정책상 처리할 수 없는 요청입니다."
++    if exc.decision.reason_code == "DYNAMIC_SESSION_BLOCKED":
++        # The lock ends 15 minutes after the last blocked request, so say when to come back.
++        answer = "보안 정책상 지금은 처리할 수 없습니다. 15분 뒤에 다시 시도해 주세요."
++    elif exc.decision.reason_code == "COST_LIMIT_BLOCKED":
++        answer = "오늘 AI 안내 사용량을 모두 썼어요. 내일 다시 이용해 주세요."
++    return {"blocked": True, "reasonCode": exc.decision.reason_code, "answer": answer}
++
++
  class AiRequestError(Exception):
      def __init__(self, message: str, *, cost_usd=None):
          super().__init__(message)
-@@ -37,15 +41,24 @@ def register_exception_handlers(app: FastAPI) -> None:
+@@ -27,7 +49,8 @@ def register_exception_handlers(app: FastAPI) -> None:
+     async def handle_validation(_: Request, exc: RequestValidationError):
+         # FastAPI's default detail includes the rejected input and may echo PII.
+         known_locations = {"body", "path", "query", "header", "intake_id", "X-Session-ID",
+-                           "clientName", "caseType", "coreStatement", "desiredNextStep"}
++                           "clientName", "caseType", "coreStatement", "desiredNextStep",
++                           "Idempotency-Key"}
+         return JSONResponse(status_code=422, content={"detail": [
+             {"loc": [part if isinstance(part, int) or part in known_locations else "[field]"
+                      for part in error["loc"]],
+@@ -37,15 +60,28 @@ def register_exception_handlers(app: FastAPI) -> None:
  
      @app.exception_handler(SecurityError)
      async def handle_security(_: Request, exc: SecurityError):
@@ -109,20 +143,25 @@ index 45cc44c..988b078 100644
  
      @app.exception_handler(PolicyBlocked)
      async def handle_policy(_: Request, exc: PolicyBlocked):
-+        answer = "보안 정책상 처리할 수 없는 요청입니다."
-+        if exc.decision.reason_code == "DYNAMIC_SESSION_BLOCKED":
-+            # The lock ends 15 minutes after the last blocked request, so say when to come back.
-+            answer = "보안 정책상 지금은 처리할 수 없습니다. 15분 뒤에 다시 시도해 주세요."
-+        elif exc.decision.reason_code == "COST_LIMIT_BLOCKED":
-+            answer = "오늘 AI 안내 사용량을 모두 썼어요. 내일 다시 이용해 주세요."
-         return JSONResponse(status_code=200, content={
+-        return JSONResponse(status_code=200, content={
 -            "blocked": True, "reasonCode": exc.decision.reason_code,
 -            "answer": "보안 정책상 처리할 수 없는 요청입니다.",
-+            "blocked": True, "reasonCode": exc.decision.reason_code, "answer": answer,
++        return JSONResponse(status_code=200, content=blocked_content(exc))
++
++    @app.exception_handler(IntakeStoreDisabledError)
++    async def handle_store_disabled(_: Request, exc: IntakeStoreDisabledError):
++        return JSONResponse(status_code=404, content={
++            "code": "INTAKE_STORE_DISABLED", "description": "이 서버는 접수를 보관하지 않습니다.",
++        })
++
++    @app.exception_handler(IdempotencyConflictError)
++    async def handle_idempotency_conflict(_: Request, exc: IdempotencyConflictError):
++        return JSONResponse(status_code=409, content={
++            "code": "IDEMPOTENCY_KEY_REUSED", "description": "같은 요청 키로 다른 내용을 보냈습니다.",
          })
  
      @app.exception_handler(IntakeNotFoundError)
-@@ -54,6 +67,12 @@ def register_exception_handlers(app: FastAPI) -> None:
+@@ -54,6 +90,12 @@ def register_exception_handlers(app: FastAPI) -> None:
              "code": "INTAKE_NOT_FOUND", "description": "접수 조회 실패", "detail": str(exc),
          })
  
@@ -136,10 +175,10 @@ index 45cc44c..988b078 100644
      async def handle_ai_error(_: Request, exc: AiRequestError):
          return JSONResponse(status_code=502, content={
 diff --git a/app/main.py b/app/main.py
-index ca10837..a5a0c8d 100644
+index ca10837..e253010 100644
 --- a/app/main.py
 +++ b/app/main.py
-@@ -1,14 +1,15 @@
+@@ -1,14 +1,17 @@
 -from contextlib import asynccontextmanager
 +from contextlib import AsyncExitStack, asynccontextmanager
 +from hmac import compare_digest
@@ -155,10 +194,12 @@ index ca10837..a5a0c8d 100644
  from app.repositories.intake_repository import IntakeRepository
  from app.routers.intake_router import router
 -from app.security.risk_store import RiskStore
++from app.routers.guidance_router import router as guidance_router
++from app.services.guidance_replays import GuidanceReplays
  from app.security.session_actions import SessionRiskActions
  from app.security.session_guard import ContextSessionGuard
  from app.security.nemo_adapter import NemoAdapter
-@@ -16,7 +17,11 @@ from app.security.policy_actions import policy_registry
+@@ -16,7 +19,11 @@ from app.security.policy_actions import policy_registry
  from app.security.marketing_actions import marketing_registry
  from app.security.resource_actions import ResourceActions
  from app.security.admission import AdmissionManager
@@ -171,7 +212,7 @@ index ca10837..a5a0c8d 100644
  from app.services.paid_call_service import PaidCallService
  from app.marketing.board_core import BoardStore
  
-@@ -25,31 +30,77 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -25,33 +32,83 @@ def create_app(settings: Settings | None = None) -> FastAPI:
      @asynccontextmanager
      async def lifespan(application: FastAPI):
          config = settings if settings is not None else get_settings()
@@ -198,6 +239,9 @@ index ca10837..a5a0c8d 100644
 +        token = config.legal_split_bridge_token
 +        application.state.bridge_token = token.get_secret_value().encode() if token is not None else None
 +        application.state.require_session_id = config.require_session_id
++        application.state.intake_store_enabled = config.intake_store_enabled
++        application.state.guidance_replays = GuidanceReplays(config.guidance_replay_seconds,
++                                                             config.guidance_replay_entries)
 +        if application.state.bridge_token is not None and len(application.state.bridge_token) < 32:
 +            raise ValueError("LEGAL_SPLIT_BRIDGE_TOKEN requires at least 32 bytes")
 +        if not config.fake_llm and (config.input_usd_per_million_tokens is None
@@ -270,7 +314,10 @@ index ca10837..a5a0c8d 100644
 +
      register_exception_handlers(application)
      application.include_router(router)
++    application.include_router(guidance_router)
      return application
+ 
+ 
 diff --git a/app/repositories/intake_repository.py b/app/repositories/intake_repository.py
 index c6a6d51..ac3325a 100644
 --- a/app/repositories/intake_repository.py
@@ -306,8 +353,54 @@ index c6a6d51..ac3325a 100644
 +        if intake is None or (stored_owner is not None and stored_owner != owner):
              raise IntakeNotFoundError(intake_id)
          return intake
+diff --git a/app/routers/guidance_router.py b/app/routers/guidance_router.py
+new file mode 100644
+index 0000000..9771d4c
+--- /dev/null
++++ b/app/routers/guidance_router.py
+@@ -0,0 +1,40 @@
++import hashlib
++import json
++from typing import Annotated
++
++from fastapi import APIRouter, Header, Request
++from fastapi.responses import JSONResponse
++
++from app.core.exceptions import SessionRequiredError, blocked_content
++from app.dependencies import GuidanceServiceDep
++from app.schemas.intake import GuideRequest, GuideResponse
++from app.security.decisions import PolicyBlocked
++
++router = APIRouter(prefix="/api/guidance", tags=["Legal Intake guidance"])
++TOKEN = r"^[A-Za-z0-9_.:-]+$"
++
++
++@router.post("", response_model=GuideResponse)
++async def guide(request: Request, body: GuideRequest, service: GuidanceServiceDep,
++    session_id: Annotated[str | None, Header(alias="X-Session-ID", min_length=1, max_length=128, pattern=TOKEN)] = None,
++    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128,
++                                                  pattern=TOKEN)] = None,
++):
++    """Answers one request and keeps nothing of it. Spring stores the record; this box only guides."""
++    if session_id is None:
++        raise SessionRequiredError()
++
++    async def answer() -> tuple[int, dict]:
++        try:
++            text = await service.guide(body.case_type, body.core_statement, body.desired_next_step, session_id)
++        except PolicyBlocked as blocked:
++            return 200, blocked_content(blocked)
++        return 200, GuideResponse(answer=text, model=service.llm_client.model).model_dump(by_alias=True)
++
++    if idempotency_key is None:
++        status, content = await answer()
++    else:
++        digest = hashlib.sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True,
++                                           ensure_ascii=False).encode()).hexdigest()
++        status, content = await request.app.state.guidance_replays.run(session_id, idempotency_key, digest, answer)
++    return JSONResponse(status_code=status, content=content)
 diff --git a/app/routers/intake_router.py b/app/routers/intake_router.py
-index aed7193..cd4dcd2 100644
+index aed7193..47ace48 100644
 --- a/app/routers/intake_router.py
 +++ b/app/routers/intake_router.py
 @@ -1,9 +1,10 @@
@@ -318,15 +411,17 @@ index aed7193..cd4dcd2 100644
 +from fastapi import APIRouter, Header, Request
  from typing import Annotated
  
-+from app.core.exceptions import SessionRequiredError
++from app.core.exceptions import IntakeStoreDisabledError, SessionRequiredError
  from app.dependencies import GuidanceServiceDep, IntakeServiceDep
  from app.schemas.intake import GuidanceResponse, IntakeCreateRequest, IntakeResponse
  
-@@ -11,23 +12,31 @@ router = APIRouter(prefix="/api/intakes", tags=["Legal Intake MVP"])
+@@ -11,23 +12,33 @@ router = APIRouter(prefix="/api/intakes", tags=["Legal Intake MVP"])
  logger = logging.getLogger("uvicorn.error")
  
  
 +def _owner(request: Request, session_id: str | None) -> str | None:
++    if not getattr(request.app.state, "intake_store_enabled", True):
++        raise IntakeStoreDisabledError()
 +    if session_id is None and getattr(request.app.state, "require_session_id", False):
 +        raise SessionRequiredError()
 +    return session_id
@@ -360,6 +455,31 @@ index aed7193..cd4dcd2 100644
      logger.info("[guidance] thread=%s intakeId=%s", current_thread().name, intake_id)
 -    return await service.create_guidance(intake_id, session_id)
 +    return await service.create_guidance(intake_id, _owner(request, session_id))
+diff --git a/app/schemas/intake.py b/app/schemas/intake.py
+index fb9db5f..185bba5 100644
+--- a/app/schemas/intake.py
++++ b/app/schemas/intake.py
+@@ -28,3 +28,20 @@ class GuidanceResponse(CamelModel):
+     intake_id: int
+     answer: str
+     model: str
++
++
++class GuideRequest(CamelModel):
++    """One stateless guidance request. Nothing in it is stored in the AI box."""
++    case_type: CaseType
++    core_statement: str = Field(min_length=1, max_length=100)
++    desired_next_step: str | None = Field(default=None, max_length=100)
++
++    @field_validator("desired_next_step")
++    @classmethod
++    def blank_to_none(cls, value: str | None) -> str | None:
++        return value or None
++
++
++class GuideResponse(CamelModel):
++    answer: str
++    model: str
 diff --git a/app/security/budget_store.py b/app/security/budget_store.py
 index 22cdb39..2707f9d 100644
 --- a/app/security/budget_store.py
@@ -1552,8 +1672,83 @@ index 0000000..4226ca9
 +        BudgetStore(settings.budget_limit_usd, settings.budget_owner_daily_limit_usd),
 +        RateStore(settings.request_rate_per_minute),
 +    )
+diff --git a/app/services/guidance_replays.py b/app/services/guidance_replays.py
+new file mode 100644
+index 0000000..c79dbae
+--- /dev/null
++++ b/app/services/guidance_replays.py
+@@ -0,0 +1,69 @@
++import asyncio
++from collections import OrderedDict
++from dataclasses import dataclass
++import time
++from typing import Awaitable, Callable
++
++from app.core.exceptions import IdempotencyConflictError
++
++
++@dataclass
++class _Entry:
++    body_hash: str
++    result: asyncio.Future
++    expires_at: float
++
++
++class GuidanceReplays:
++    """Answers a repeated Idempotency-Key from memory, so a retry is not charged twice.
++
++    Keys are scoped to the session, kept for a bounded time and a bounded count, and hold only the
++    answer that was already sent to that session. A second call that arrives while the first is still
++    running waits for it instead of starting another model call.
++    """
++
++    def __init__(self, ttl_seconds: float = 600, max_entries: int = 2048,
++                 clock: Callable[[], float] = time.monotonic):
++        self._ttl = ttl_seconds
++        self._max = max_entries
++        self._clock = clock
++        self._entries: OrderedDict[tuple[str, str], _Entry] = OrderedDict()
++
++    def __len__(self) -> int:
++        return len(self._entries)
++
++    async def run(self, session_id: str, key: str, body_hash: str,
++                  work: Callable[[], Awaitable[tuple[int, dict]]]) -> tuple[int, dict]:
++        now = self._clock()
++        self._expire(now)
++        slot = (session_id, key)
++        entry = self._entries.get(slot)
++        if entry is not None:
++            if entry.body_hash != body_hash:
++                raise IdempotencyConflictError()
++            return await asyncio.shield(entry.result)
++        entry = _Entry(body_hash, asyncio.get_running_loop().create_future(), now + self._ttl)
++        self._entries[slot] = entry
++        while len(self._entries) > self._max:
++            self._entries.popitem(last=False)
++        try:
++            outcome = await work()
++        except BaseException as error:
++            # A failed call keeps nothing, so the caller may try the same key again.
++            if self._entries.get(slot) is entry:
++                del self._entries[slot]
++            if isinstance(error, asyncio.CancelledError):
++                entry.result.cancel()
++            else:
++                entry.result.set_exception(error)
++                entry.result.exception()
++            raise
++        entry.result.set_result(outcome)
++        return outcome
++
++    def _expire(self, now: float) -> None:
++        while self._entries:
++            slot, entry = next(iter(self._entries.items()))
++            if entry.expires_at > now:
++                break
++            del self._entries[slot]
 diff --git a/app/services/guidance_service.py b/app/services/guidance_service.py
-index 634263c..bab8010 100644
+index 634263c..e9810be 100644
 --- a/app/services/guidance_service.py
 +++ b/app/services/guidance_service.py
 @@ -7,17 +7,28 @@ from app.repositories.intake_repository import IntakeRepository
@@ -1586,17 +1781,34 @@ index 634263c..bab8010 100644
  class GuidanceService:
      def __init__(self, repository: IntakeRepository, llm_client: LlmClient, guard: ContextSessionGuard,
                   paid_calls: PaidCallService):
-@@ -27,7 +38,8 @@ class GuidanceService:
+@@ -27,27 +38,51 @@ class GuidanceService:
          self.paid_calls = paid_calls
  
      async def create_guidance(self, intake_id: int, session_id: str | None = None) -> GuidanceResponse:
 -        intake = await to_thread.run_sync(self.repository.find_by_id, intake_id)
 +        # Only the session that registered the intake may read it (an unowned demo intake stays open).
 +        intake = await to_thread.run_sync(self.repository.find_by_id, intake_id, session_id)
++        answer = await self.guide(intake.case_type, intake.core_statement, intake.desired_next_step,
++                                  session_id, f"intake:{intake_id}")
++        return GuidanceResponse(intake_id=intake.intake_id, answer=answer, model=self.llm_client.model)
++
++    async def guide(self, case_type, core_statement: str, desired_next_step: str | None,
++                    session_id: str | None, scope: str = "guide") -> str:
          # 안내에 불필요한 의뢰인 이름은 외부 AI 프롬프트에 넣지 않는다.
          fields = {
-             "caseType": intake.case_type,
-@@ -42,12 +54,30 @@ class GuidanceService:
+-            "caseType": intake.case_type,
+-            "coreStatement": intake.core_statement,
+-            "desiredNextStep": intake.desired_next_step,
++            "caseType": case_type,
++            "coreStatement": core_statement,
++            "desiredNextStep": desired_next_step,
+         }
+         prompt = json.dumps(fields, ensure_ascii=False)
+-        context = RequestContext.create(session_id, f"intake:{intake_id}:{fingerprint(prompt)}", "guidance")
++        context = RequestContext.create(session_id, f"{scope}:{fingerprint(prompt)}", "guidance")
+         await self.guard.begin(context, Envelope.bind(context, prompt))
+         combined = "\n".join(value for value in fields.values() if value is not None)
+         await self.guard.protect_input(context, Envelope.bind(context, combined))
          for name, value in fields.items():
              if value is not None:
                  fields[name] = (await self.guard.protect_input(context, Envelope.bind(context, value))).text
@@ -1613,6 +1825,8 @@ index 634263c..bab8010 100644
 +            await self.guard.record(context, generated, stage="output", reason=PROMPT_LEAK)
 +            raise PolicyBlocked(ActionDecision(Decision.BLOCK, PROMPT_LEAK))
          safe = await self.guard.protect_output(context, generated)
+-        answer = await self.guard.publish(context, safe)
+-        return GuidanceResponse(intake_id=intake.intake_id, answer=answer, model=self.llm_client.model)
 +        reviewed = reflect_answer(safe.text, evidence)
 +        if reviewed is None:
 +            # A citation that was not retrieved is a made-up source: block it and count it as risk.
@@ -1620,8 +1834,7 @@ index 634263c..bab8010 100644
 +            raise PolicyBlocked(ActionDecision(Decision.BLOCK, UNVERIFIED_CITATION))
 +        if reviewed != safe.text:
 +            safe = await self.guard.protect_output(context, Envelope.bind(safe.context, reviewed))
-         answer = await self.guard.publish(context, safe)
-         return GuidanceResponse(intake_id=intake.intake_id, answer=answer, model=self.llm_client.model)
++        return await self.guard.publish(context, safe)
  
      async def _generate(self, source: Envelope) -> Envelope:
 -        answer = await self.paid_calls.call(source, self.llm_client, INSTRUCTIONS)
@@ -1734,3 +1947,39 @@ index 38a7d8f..97aa771 100644
 +                            self._record("budget_balance", remainingUsd=str(remaining))
 +                        except SecurityError:
 +                            _LOG.error("Could not read budget balance for generation metrics")
+diff --git a/tests/test_marketing_api.py b/tests/test_marketing_api.py
+index 4eb0163..b66c5fa 100644
+--- a/tests/test_marketing_api.py
++++ b/tests/test_marketing_api.py
+@@ -33,7 +33,7 @@ def seed(client, rating=3):
+ 
+ def test_serving_has_exactly_eleven_operations_and_mvp_factory_stays_three():
+     expected = {("POST", "/api/intakes"), ("GET", "/api/intakes/{intake_id}"),
+-        ("POST", "/api/intakes/{intake_id}/guidance"), ("GET", "/health"),
++        ("POST", "/api/intakes/{intake_id}/guidance"), ("POST", "/api/guidance"), ("GET", "/health"),
+         ("POST", "/api/posts"), ("GET", "/api/posts"), ("GET", "/api/posts/{postId}"),
+         ("POST", "/api/posts/{postId}/reviews"), ("GET", "/api/posts/{postId}/reviews"),
+         ("POST", "/api/posts/{postId}/ai-summary"), ("POST", "/api/reviews/{reviewId}/reply-draft")}
+@@ -43,7 +43,7 @@ def test_serving_has_exactly_eleven_operations_and_mvp_factory_stays_three():
+         assert actual == expected
+         assert client.get("/health").json() == {"status": "ok"}
+     with TestClient(create_app(Settings(_env_file=None, fake_llm=True))) as client:
+-        assert len(client.get("/openapi.json").json()["paths"]) == 3
++        assert len(client.get("/openapi.json").json()["paths"]) == 4
+ 
+ 
+ @pytest.mark.parametrize("backend", BACKENDS)
+diff --git a/tests/test_mvp.py b/tests/test_mvp.py
+index 7fde113..b566db0 100644
+--- a/tests/test_mvp.py
++++ b/tests/test_mvp.py
+@@ -124,7 +124,8 @@ def test_execution_models_and_swagger(client):
+     assert endpoints == {"POST /api/intakes": False, "GET /api/intakes/{intake_id}": False,
+                          "POST /api/intakes/{intake_id}/guidance": True}
+     assert client.get("/docs").status_code == 200
+-    assert len(client.get("/openapi.json").json()["paths"]) == 3
++    # The three practice routes plus the stateless /api/guidance that the deployed box serves.
++    assert len(client.get("/openapi.json").json()["paths"]) == 4
+ 
+ 
+ def test_repository_concurrent_ids():

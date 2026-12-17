@@ -109,7 +109,7 @@ COPY --chmod=0555 <<'START_APP' /opt/legal/start-app
 set -eu
 # OpenShell may not pass image ENV to the process, so every hardening setting is fixed here.
 export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUARDRAIL_BACKEND=local
-export REQUIRE_SESSION_ID=true
+export REQUIRE_SESSION_ID=true INTAKE_STORE_ENABLED=false
 # "--real-model" is the only accepted argument. Prices and the key come from the box environment.
 guidance_timeout=
 if [ "$#" -gt 0 ]; then
@@ -181,7 +181,7 @@ COPY --chmod=0555 <<'START_AI' /opt/legal/start-ai
 set -eu
 # FastAPI only. Operators must supply an isolated interface when using split mode.
 export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FAKE_LLM=true GUARDRAIL_BACKEND=local
-export REQUIRE_SESSION_ID=true
+export REQUIRE_SESSION_ID=true INTAKE_STORE_ENABLED=false
 if [ "$#" -gt 0 ]; then
     if [ "$#" -ne 1 ] || [ "$1" != "--real-model" ]; then
         echo "usage: start-ai [--real-model]" >&2

@@ -174,6 +174,8 @@ class StartAppSourceTests(unittest.TestCase):
         # Slots come from LEGAL_GENERATION_SLOTS and default to 4 until a real-model run measures more.
         self.assertIn('slots="${LEGAL_GENERATION_SLOTS:-4}"', setup)
         self.assertRegex(setup, r"\bREQUIRE_SESSION_ID=true\b")
+        # The AI box keeps no intake: client text lives only in the web side's records.
+        self.assertRegex(setup, r"\bINTAKE_STORE_ENABLED=false\b")
         self.assertIn("28000", setup)
         self.assertIn("-Dlegal.guidance.timeout-ms=", script)
 

@@ -1,3 +1,36 @@
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/api/IntakeDeletionController.java b/src/main/java/com/ohgiraffers/handlermethod/api/IntakeDeletionController.java
+new file mode 100644
+index 0000000..eebadfd
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/api/IntakeDeletionController.java
+@@ -0,0 +1,27 @@
++package com.ohgiraffers.handlermethod.api;
++
++import com.ohgiraffers.handlermethod.service.IntakeDeletionService;
++import org.springframework.http.ResponseEntity;
++import org.springframework.security.core.Authentication;
++import org.springframework.web.bind.annotation.DeleteMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++@RestController
++@RequestMapping("/api/intakes")
++public class IntakeDeletionController {
++
++    private final IntakeDeletionService deletion;
++
++    public IntakeDeletionController(IntakeDeletionService deletion) {
++        this.deletion = deletion;
++    }
++
++    /** The assigned lawyer or an office administrator deletes the intake and everything under it. */
++    @DeleteMapping("/{id}")
++    public ResponseEntity<Void> delete(@PathVariable Long id, Authentication authentication) {
++        deletion.delete(id, authentication);
++        return ResponseEntity.noContent().build();
++    }
++}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/ClockConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/ClockConfig.java
 new file mode 100644
 index 0000000..d226c16
@@ -18,6 +51,22 @@ index 0000000..d226c16
 +    Clock clock() {
 +        return Clock.systemUTC();
 +    }
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/SchedulingConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/SchedulingConfig.java
+new file mode 100644
+index 0000000..b7bff9d
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/config/SchedulingConfig.java
+@@ -0,0 +1,10 @@
++package com.ohgiraffers.handlermethod.config;
++
++import org.springframework.context.annotation.Configuration;
++import org.springframework.scheduling.annotation.EnableScheduling;
++
++/** Runs the intake retention check. With legal.intake.retention-days=0 (default) it deletes nothing. */
++@Configuration
++@EnableScheduling
++public class SchedulingConfig {
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
 index ee4977d..bb9ffa2 100644
@@ -115,12 +164,47 @@ index ee4977d..bb9ffa2 100644
      }
  
      @Bean
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/entity/LegalIntake.java b/src/main/java/com/ohgiraffers/handlermethod/entity/LegalIntake.java
+index 52930d7..334f0cd 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/entity/LegalIntake.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/entity/LegalIntake.java
+@@ -108,6 +108,10 @@ public class LegalIntake {
+     @Column(name = "request_hash", length = 64)
+     private String requestHash;
+ 
++    /* AI 안내는 이 접수에 한 번만 붙는다. 다시 열어도 AI를 다시 부르지 않는다(가린 답만 저장). */
++    @Column(name = "ai_guidance", length = 4000)
++    private String aiGuidance;
++
+     protected LegalIntake() {
+     }
+ 
+@@ -284,6 +288,19 @@ public class LegalIntake {
+         return requestHash;
+     }
+ 
++    public String getAiGuidance() {
++        return aiGuidance;
++    }
++
++    /** Keeps the first AI guidance only, so two receipt pages that race save one answer. */
++    public boolean attachGuidance(String guidance) {
++        if (aiGuidance != null || guidance == null || guidance.isBlank()) {
++            return false;
++        }
++        aiGuidance = guidance.length() > 4000 ? guidance.substring(0, 4000) : guidance;
++        return true;
++    }
++
+     public void recordSubmission(String idempotencyKey, String requestHash) {
+         this.idempotencyKey = idempotencyKey;
+         this.requestHash = requestHash;
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 new file mode 100644
-index 0000000..2461022
+index 0000000..fd3a42b
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,133 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import org.springframework.beans.factory.annotation.Autowired;
@@ -135,6 +219,7 @@ index 0000000..2461022
 +import java.nio.charset.StandardCharsets;
 +import java.time.Duration;
 +import java.util.Optional;
++import java.util.Set;
 +import java.util.UUID;
 +
 +/**
@@ -148,6 +233,7 @@ index 0000000..2461022
 +    /** Shown above the rule-based text when the AI guidance was asked for and did not come back. */
 +    static final String FALLBACK_NOTICE = "AI 안내를 불러오지 못해 기본 안내를 보여 드려요.";
 +    static final String RATE_LIMIT_NOTICE = "요청이 많아요. 1분 뒤에 다시 시도해 주세요.";
++    static final Set<String> TEMPORARY_BLOCKS = Set.of("DYNAMIC_SESSION_BLOCKED", "COST_LIMIT_BLOCKED");
 +
 +    private final RestClient restClient;
 +
@@ -185,43 +271,48 @@ index 0000000..2461022
 +        return restClient != null;
 +    }
 +
-+    public Optional<String> guide(String caseType, String maskedStatement, String desiredNextStep, String username) {
++    /**
++     * One stateless call: FastAPI answers and keeps nothing. The same Idempotency-Key from the same
++     * session returns the first answer without a second model call.
++     */
++    public Optional<Answer> guide(String caseType, String maskedStatement, String desiredNextStep,
++                                  String owner, String idempotencyKey) {
 +        if (restClient == null || maskedStatement == null || maskedStatement.isBlank()) {
 +            return Optional.empty();
 +        }
-+        String sessionId = sessionId(username);
 +        try {
-+            FastApiReply created = restClient.post()
-+                    .uri("/api/intakes")
-+                    .header("X-Session-ID", sessionId)
-+                    .contentType(MediaType.APPLICATION_JSON)
-+                    .body(new IntakeCreate("의뢰인", fastApiCaseType(caseType), limit(maskedStatement),
++            var call = restClient.post()
++                    .uri("/api/guidance")
++                    .header("X-Session-ID", sessionId(owner))
++                    .contentType(MediaType.APPLICATION_JSON);
++            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
++                call.header("Idempotency-Key", idempotencyKey);
++            }
++            FastApiReply reply = call
++                    .body(new GuideRequest(fastApiCaseType(caseType), limit(maskedStatement),
 +                            desiredNextStep == null || desiredNextStep.isBlank() ? null : limit(desiredNextStep)))
 +                    .retrieve()
 +                    .body(FastApiReply.class);
-+            if (created == null) {
++            if (reply == null || reply.answer() == null || reply.answer().isBlank()) {
 +                return Optional.empty();
 +            }
-+            if (Boolean.TRUE.equals(created.blocked()) || created.intakeId() == null) {
-+                return answer(created);
-+            }
-+            FastApiReply guidance = restClient.post()
-+                    .uri("/api/intakes/{id}/guidance", created.intakeId())
-+                    .header("X-Session-ID", sessionId)
-+                    .retrieve()
-+                    .body(FastApiReply.class);
-+            return answer(guidance);
++            // A session lock or a used-up budget ends later, so that answer is shown but not kept.
++            boolean keep = !Boolean.TRUE.equals(reply.blocked()) || !TEMPORARY_BLOCKS.contains(reply.reasonCode());
++            return Optional.of(new Answer(reply.answer(), keep));
 +        } catch (HttpClientErrorException.TooManyRequests exception) {
-+            return Optional.of(RATE_LIMIT_NOTICE);
++            return Optional.of(new Answer(RATE_LIMIT_NOTICE, false));
 +        } catch (RuntimeException exception) {
 +            return Optional.empty();
 +        }
 +    }
 +
-+    /** The session is derived from the signed-in user, so a client cannot reset its risk count. */
-+    static String sessionId(String username) {
-+        String owner = username == null ? "anonymous" : username;
-+        return "spring-" + UUID.nameUUIDFromBytes(owner.getBytes(StandardCharsets.UTF_8));
++    /**
++     * The session comes from the signed-in member's id, so a client cannot reset its risk count and a
++     * later account that reuses a deleted username does not inherit it.
++     */
++    static String sessionId(String owner) {
++        String key = owner == null ? "anonymous" : owner;
++        return "spring-" + UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
 +    }
 +
 +    static String fastApiCaseType(String caseType) {
@@ -237,65 +328,200 @@ index 0000000..2461022
 +                : value.substring(0, value.offsetByCodePoints(0, MAX_STATEMENT));
 +    }
 +
-+    private static Optional<String> answer(FastApiReply reply) {
-+        return Optional.ofNullable(reply).map(FastApiReply::answer).filter(text -> !text.isBlank());
++    /** The text to show, and whether it may be kept on the intake record. */
++    public record Answer(String text, boolean keep) {
 +    }
 +
-+    record IntakeCreate(String clientName, String caseType, String coreStatement, String desiredNextStep) {
++    record GuideRequest(String caseType, String coreStatement, String desiredNextStep) {
 +    }
 +
-+    record FastApiReply(Long intakeId, Boolean blocked, String reasonCode, String answer) {
++    record FastApiReply(Boolean blocked, String reasonCode, String answer) {
 +    }
 +}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeController.java b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeController.java
+index 65d3135..99905a6 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeController.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeController.java
+@@ -2,6 +2,8 @@ package com.ohgiraffers.handlermethod.legal;
+ 
+ import jakarta.validation.Valid;
+ import org.springframework.http.ResponseEntity;
++import org.springframework.security.core.Authentication;
++import org.springframework.web.bind.annotation.RequestHeader;
+ import org.springframework.web.bind.annotation.PostMapping;
+ import org.springframework.web.bind.annotation.RequestBody;
+ import org.springframework.web.bind.annotation.RequestMapping;
+@@ -18,7 +20,10 @@ public class MinimalLegalIntakeController {
+     }
+ 
+     @PostMapping("/minimal")
+-    public ResponseEntity<MinimalLegalIntakeResponse> analyze(@Valid @RequestBody MinimalLegalIntakeRequest request) {
+-        return ResponseEntity.ok(minimalLegalIntakeService.analyze(request));
++    public ResponseEntity<MinimalLegalIntakeResponse> analyze(
++            @Valid @RequestBody MinimalLegalIntakeRequest request,
++            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
++            Authentication authentication) {
++        return ResponseEntity.ok(minimalLegalIntakeService.analyze(request, idempotencyKey, authentication));
+     }
+ }
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeRequest.java b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeRequest.java
+index ddb3d6f..87c96d7 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeRequest.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeRequest.java
+@@ -3,6 +3,7 @@ package com.ohgiraffers.handlermethod.legal;
+ import com.ohgiraffers.handlermethod.dto.LegalInputLimits;
+ import jakarta.validation.constraints.NotBlank;
+ import jakarta.validation.constraints.Pattern;
++import jakarta.validation.constraints.Positive;
+ import jakarta.validation.constraints.Size;
+ import java.util.List;
+ 
+@@ -19,6 +20,14 @@ public record MinimalLegalIntakeRequest(
+         @Size(max = 100) String amountOrDamage,
+         @Size(max = 20) List<@NotBlank @Size(max = 100) String> documents,
+         @Size(max = 100) String desiredNextStep,
+-        @NotBlank @Size(max = LegalInputLimits.MAX_CASE_STORY_CHARS) String coreFact
++        @NotBlank @Size(max = LegalInputLimits.MAX_CASE_STORY_CHARS) String coreFact,
++        /* Optional: the stored intake this guidance belongs to. Without it the caller's own matching record is used. */
++        @Positive Long intakeId
+ ) {
++    public MinimalLegalIntakeRequest(String sessionId, String inquiryPurpose, String caseType, String partyRole,
++                                     String incidentDate, String counterpart, String amountOrDamage,
++                                     List<String> documents, String desiredNextStep, String coreFact) {
++        this(sessionId, inquiryPurpose, caseType, partyRole, incidentDate, counterpart, amountOrDamage, documents,
++                desiredNextStep, coreFact, null);
++    }
+ }
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeResponse.java b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeResponse.java
+index 7fb413a..c5e9920 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeResponse.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeResponse.java
+@@ -14,6 +14,8 @@ public record MinimalLegalIntakeResponse(
+         String desiredNextStep,
+         String clientGuideMessage,
+         String privacyNotice,
+-        String securityNotice
++        String securityNotice,
++        /* The stored intake the guidance was kept on, or null when no stored intake matched. */
++        Long recordId
+ ) {
+ }
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
-index 627a31a..f41f8e2 100644
+index 627a31a..82b4c3d 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/MinimalLegalIntakeService.java
-@@ -1,6 +1,8 @@
+@@ -1,28 +1,48 @@
  package com.ohgiraffers.handlermethod.legal;
  
++import com.ohgiraffers.handlermethod.member.LegalMemberRepository;
  import com.ohgiraffers.handlermethod.riskengine.PrivacyOutputGuardService;
++import com.ohgiraffers.handlermethod.service.IntakeGuidanceStore;
++import com.ohgiraffers.handlermethod.support.RequestFingerprint;
++import org.springframework.http.HttpStatus;
 +import org.springframework.security.core.Authentication;
-+import org.springframework.security.core.context.SecurityContextHolder;
  import org.springframework.stereotype.Service;
++import org.springframework.web.server.ResponseStatusException;
  
  import java.util.ArrayList;
-@@ -13,9 +15,12 @@ import java.util.Set;
+ import java.util.LinkedHashSet;
+ import java.util.List;
+ import java.util.Locale;
++import java.util.Optional;
+ import java.util.Set;
+ 
+ @Service
  public class MinimalLegalIntakeService {
  
      private final PrivacyOutputGuardService privacyOutputGuardService;
 +    private final FastApiGuidanceClient guidanceClient;
++    private final IntakeGuidanceStore guidanceStore;
++    private final LegalMemberRepository members;
  
 -    public MinimalLegalIntakeService(PrivacyOutputGuardService privacyOutputGuardService) {
 +    public MinimalLegalIntakeService(PrivacyOutputGuardService privacyOutputGuardService,
-+                                     FastApiGuidanceClient guidanceClient) {
++                                     FastApiGuidanceClient guidanceClient,
++                                     IntakeGuidanceStore guidanceStore,
++                                     LegalMemberRepository members) {
          this.privacyOutputGuardService = privacyOutputGuardService;
 +        this.guidanceClient = guidanceClient;
++        this.guidanceStore = guidanceStore;
++        this.members = members;
      }
  
-     public MinimalLegalIntakeResponse analyze(MinimalLegalIntakeRequest request) {
-@@ -34,12 +39,25 @@ public class MinimalLegalIntakeService {
+-    public MinimalLegalIntakeResponse analyze(MinimalLegalIntakeRequest request) {
++    public MinimalLegalIntakeResponse analyze(MinimalLegalIntakeRequest request, String idempotencyKey,
++                                              Authentication authentication) {
+         String caseType = normalizeCaseType(request.caseType(), request.coreFact());
+         String disputeArea = resolveDisputeArea(caseType, request.coreFact());
+         List<String> documents = recommendDocuments(caseType, request.documents());
+         List<String> checkedFacts = checkedFacts(request);
++        Optional<IntakeGuidanceStore.Linked> linked = guidanceStore.find(request, authentication);
++        FastApiGuidanceClient.Answer guidance = guidance(linked, request, caseType, disputeArea, idempotencyKey,
++                authentication);
+ 
+         return new MinimalLegalIntakeResponse(
+                 request.sessionId(),
+@@ -34,12 +54,63 @@ public class MinimalLegalIntakeService {
                  checkedFacts,
                  documents,
                  blankToDefault(request.desiredNextStep(), "UNSPECIFIED"),
 -                clientGuideMessage(caseType, disputeArea),
-+                guidanceClient.guide(caseType, privacyOutputGuardService.mask(request.coreFact()).content(),
-+                                request.desiredNextStep(), currentUsername())
-+                        .orElseGet(() -> fallbackGuide(caseType, disputeArea)),
++                guidance.text(),
                  "개인정보 보호를 위해 이름, 전화번호, 주민등록번호, 계좌번호 등은 답변에 그대로 표시하지 않습니다.",
-                 "위험 요청은 Fixed Guard에서, 반복 위험 행동은 Dynamic Guard에서, 긴 입력은 Cost Control에서 LLM 호출 전에 통제됩니다."
+-                "위험 요청은 Fixed Guard에서, 반복 위험 행동은 Dynamic Guard에서, 긴 입력은 Cost Control에서 LLM 호출 전에 통제됩니다."
++                "위험 요청은 Fixed Guard에서, 반복 위험 행동은 Dynamic Guard에서, 긴 입력은 Cost Control에서 LLM 호출 전에 통제됩니다.",
++                linked.map(IntakeGuidanceStore.Linked::id).orElse(null)
          );
      }
  
++    /**
++     * A stored intake gets its guidance once: a reload shows the kept answer and does not call the model
++     * again. FastAPI keeps nothing, so the intake record is the only copy.
++     */
++    private FastApiGuidanceClient.Answer guidance(Optional<IntakeGuidanceStore.Linked> linked,
++                                                 MinimalLegalIntakeRequest request, String caseType,
++                                                 String disputeArea, String idempotencyKey,
++                                                 Authentication authentication) {
++        if (linked.isPresent() && linked.get().guidance() != null) {
++            return new FastApiGuidanceClient.Answer(linked.get().guidance(), false);
++        }
++        String statement = linked.map(IntakeGuidanceStore.Linked::maskedStatement)
++                .orElseGet(() -> privacyOutputGuardService.mask(request.coreFact()).content());
++        String desired = linked.map(IntakeGuidanceStore.Linked::desiredNextStep).orElse(request.desiredNextStep());
++        String key = linked.map(intake -> "intake-" + intake.id()).orElse(checkedKey(idempotencyKey));
++        Optional<FastApiGuidanceClient.Answer> answer = guidanceClient.guide(caseType,
++                statement, desired, owner(authentication), key);
++        if (answer.isEmpty()) {
++            return new FastApiGuidanceClient.Answer(fallbackGuide(caseType, disputeArea), false);
++        }
++        if (answer.get().keep() && linked.isPresent()) {
++            guidanceStore.save(linked.get().id(), answer.get().text());
++        }
++        return answer.get();
++    }
++
++    /** Member id when the account is stored; the demo in-memory users fall back to their name. */
++    private String owner(Authentication authentication) {
++        if (authentication == null || authentication.getName() == null) {
++            return null;
++        }
++        String username = authentication.getName();
++        return members.findByUsername(username).map(member -> "member:" + member.getId())
++                .orElse("user:" + username);
++    }
++
++    private static String checkedKey(String idempotencyKey) {
++        try {
++            return RequestFingerprint.normalizeKey(idempotencyKey);
++        } catch (IllegalArgumentException exception) {
++            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage());
++        }
++    }
++
 +    /** Says why the user sees the rule-based text when the AI guidance was asked for and failed. */
 +    private String fallbackGuide(String caseType, String disputeArea) {
 +        String guide = clientGuideMessage(caseType, disputeArea);
 +        return guidanceClient.enabled() ? FastApiGuidanceClient.FALLBACK_NOTICE + " " + guide : guide;
-+    }
-+
-+    private String currentUsername() {
-+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-+        return authentication == null ? null : authentication.getName();
 +    }
 +
      private String normalizeCaseType(String selectedCaseType, String coreFact) {
@@ -908,6 +1134,20 @@ index 0000000..847c4f1
 +    @JsonIgnoreProperties(ignoreUnknown = true)
 +    public record SignupRequest(@NotBlank String username, @NotBlank String password) {}
 +}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/repository/LegalIntakeRepository.java b/src/main/java/com/ohgiraffers/handlermethod/repository/LegalIntakeRepository.java
+index 263fc05..bba819f 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/repository/LegalIntakeRepository.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/repository/LegalIntakeRepository.java
+@@ -19,6 +19,9 @@ public interface LegalIntakeRepository extends JpaRepository<LegalIntake, Long>
+ 
+     long countByStatus(String status);
+ 
++    @Query("select i.id from LegalIntake i where i.createdAt < :cutoff order by i.id")
++    List<Long> findIdsCreatedBefore(@org.springframework.data.repository.query.Param("cutoff") java.time.LocalDateTime cutoff);
++
+     java.util.Optional<LegalIntake> findByOwnerUsernameAndIdempotencyKey(String ownerUsername, String idempotencyKey);
+ 
+     @Query("select i.caseType as bucket, count(i) as total from LegalIntake i group by i.caseType order by i.caseType")
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java b/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
 index 783e2ce..2d86818 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
@@ -1004,6 +1244,185 @@ index c302085..ca2a347 100644
  
                  var authentication = UsernamePasswordAuthenticationToken.authenticated(
                          username,
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/service/IntakeDeletionService.java b/src/main/java/com/ohgiraffers/handlermethod/service/IntakeDeletionService.java
+new file mode 100644
+index 0000000..8ce8e9e
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/service/IntakeDeletionService.java
+@@ -0,0 +1,97 @@
++package com.ohgiraffers.handlermethod.service;
++
++import com.ohgiraffers.handlermethod.repository.LegalIntakeRepository;
++import jakarta.persistence.EntityManager;
++import jakarta.persistence.PersistenceContext;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.scheduling.annotation.Scheduled;
++import org.springframework.security.core.Authentication;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++import org.springframework.transaction.support.TransactionTemplate;
++
++import java.time.Clock;
++import java.time.LocalDateTime;
++import java.util.List;
++
++/**
++ * Deletes an intake and everything stored under it: files, downloads, memos, search requests and their
++ * results, lawyer search conditions and receipt events. Records stay until deleted; an automatic period
++ * is a setting and is off (0 days) by default.
++ */
++@Service
++public class IntakeDeletionService {
++
++    private static final Logger log = LoggerFactory.getLogger(IntakeDeletionService.class);
++    private static final List<String> CHILDREN = List.of(
++            "delete from SearchResultSnapshot s where s.searchRequestId in "
++                    + "(select r.id from AiSearchRequest r where r.intakeId = :id)",
++            "delete from AiSearchRequest r where r.intakeId = :id",
++            "delete from IntakeDocumentDownload d where d.intakeId = :id",
++            "delete from IntakeDocument d where d.intakeId = :id",
++            "delete from ConsultationMemo m where m.intakeId = :id",
++            "delete from LawyerSearchCondition c where c.intakeId = :id",
++            "delete from IntakeEvent e where e.intakeId = :id",
++            "delete from LegalIntake i where i.id = :id");
++
++    @PersistenceContext
++    private EntityManager entityManager;
++    private final IntakeAccessService access;
++    private final LegalIntakeRepository intakes;
++    private final TransactionTemplate transactions;
++    private final Clock clock;
++    private final int retentionDays;
++
++    public IntakeDeletionService(IntakeAccessService access, LegalIntakeRepository intakes,
++                                 TransactionTemplate transactions, Clock clock,
++                                 @Value("${legal.intake.retention-days:0}") int retentionDays) {
++        this.access = access;
++        this.intakes = intakes;
++        this.transactions = transactions;
++        this.clock = clock;
++        this.retentionDays = Math.max(0, retentionDays);
++        if (this.retentionDays > 0) {
++            log.info("intake retention: records older than {} days are deleted", this.retentionDays);
++        }
++    }
++
++    /** The assigned lawyer or an office administrator deletes one intake. */
++    @Transactional
++    public void delete(Long id, Authentication authentication) {
++        access.requireManager(id, authentication);
++        purge(id);
++    }
++
++    @Scheduled(initialDelayString = "${legal.intake.retention-check-ms:3600000}",
++            fixedDelayString = "${legal.intake.retention-check-ms:3600000}")
++    public void purgeExpired() {
++        purgeOlderThan(retentionDays);
++    }
++
++    /** Deletes intakes created more than {@code days} days ago. 0 keeps everything. Returns the count. */
++    public int purgeOlderThan(int days) {
++        if (days <= 0) {
++            return 0;
++        }
++        LocalDateTime cutoff = LocalDateTime.now(clock).minusDays(days);
++        List<Long> expired = intakes.findIdsCreatedBefore(cutoff);
++        for (Long id : expired) {
++            transactions.executeWithoutResult(status -> purge(id));
++        }
++        if (!expired.isEmpty()) {
++            log.info("intake retention: deleted {} records", expired.size());
++        }
++        return expired.size();
++    }
++
++    private void purge(Long id) {
++        // Bulk deletes skip the persistence context, so write pending changes first and drop stale copies after.
++        entityManager.flush();
++        for (String statement : CHILDREN) {
++            entityManager.createQuery(statement).setParameter("id", id).executeUpdate();
++        }
++        entityManager.clear();
++    }
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/service/IntakeGuidanceStore.java b/src/main/java/com/ohgiraffers/handlermethod/service/IntakeGuidanceStore.java
+new file mode 100644
+index 0000000..70c9698
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/service/IntakeGuidanceStore.java
+@@ -0,0 +1,70 @@
++package com.ohgiraffers.handlermethod.service;
++
++import com.ohgiraffers.handlermethod.entity.LegalIntake;
++import com.ohgiraffers.handlermethod.legal.MinimalLegalIntakeRequest;
++import com.ohgiraffers.handlermethod.repository.LegalIntakeRepository;
++import com.ohgiraffers.handlermethod.riskengine.PrivacyOutputGuardService;
++import org.springframework.security.core.Authentication;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.util.Objects;
++import java.util.Optional;
++
++/**
++ * Finds the caller's own stored intake that a receipt page is asking guidance for, and keeps the
++ * guidance on that record. The AI box stores nothing, so this record is the only copy.
++ */
++@Service
++public class IntakeGuidanceStore {
++
++    private final LegalIntakeRepository intakes;
++    private final IntakeAccessService access;
++    private final PrivacyOutputGuardService privacy;
++
++    public IntakeGuidanceStore(LegalIntakeRepository intakes, IntakeAccessService access,
++                               PrivacyOutputGuardService privacy) {
++        this.intakes = intakes;
++        this.access = access;
++        this.privacy = privacy;
++    }
++
++    public record Linked(Long id, String maskedStatement, String caseType, String desiredNextStep, String guidance) {
++    }
++
++    /**
++     * With an intake id the caller must be allowed to read that record. Without one, the receipt page's
++     * fields are matched against the caller's own newest records (the page sends the masked statement).
++     */
++    @Transactional(readOnly = true)
++    public Optional<Linked> find(MinimalLegalIntakeRequest request, Authentication authentication) {
++        if (request.intakeId() != null) {
++            return Optional.of(linked(access.requireAccess(request.intakeId(), authentication)));
++        }
++        if (authentication == null || authentication.getName() == null) {
++            return Optional.empty();
++        }
++        return intakes.findTop50ByOwnerUsernameOrderByCreatedAtDesc(authentication.getName()).stream()
++                .filter(intake -> sameRecord(intake, request))
++                .findFirst()
++                .map(this::linked);
++    }
++
++    @Transactional
++    public void save(Long intakeId, String guidance) {
++        intakes.findForUpdate(intakeId).ifPresent(intake -> intake.attachGuidance(guidance));
++    }
++
++    private boolean sameRecord(LegalIntake intake, MinimalLegalIntakeRequest request) {
++        return Objects.equals(privacy.mask(intake.getCoreStatement()).content(), request.coreFact())
++                && Objects.equals(intake.getCaseType(), request.caseType())
++                && Objects.equals(intake.getDesiredNextStep(), request.desiredNextStep())
++                && Objects.equals(intake.getInquiryPurpose(), request.inquiryPurpose())
++                && Objects.equals(intake.getPartyPosition(), request.partyRole());
++    }
++
++    private Linked linked(LegalIntake intake) {
++        return new Linked(intake.getId(), privacy.mask(intake.getCoreStatement()).content(), intake.getCaseType(),
++                intake.getDesiredNextStep(), intake.getAiGuidance());
++    }
++}
 diff --git a/src/main/resources/application.properties b/src/main/resources/application.properties
 index 7470e29..0dd3dad 100644
 --- a/src/main/resources/application.properties
@@ -1021,6 +1440,182 @@ index 7470e29..0dd3dad 100644
  
  # Uploaded files are stored as JPA BLOBs in the current database.
  intake.documents.max-bytes=${INTAKE_DOCUMENT_MAX_BYTES:5242880}
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/api/IntakeGuidanceStorageIntegrationTest.java b/src/test/java/com/ohgiraffers/handlermethod/api/IntakeGuidanceStorageIntegrationTest.java
+new file mode 100644
+index 0000000..72ae6c5
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/api/IntakeGuidanceStorageIntegrationTest.java
+@@ -0,0 +1,170 @@
++package com.ohgiraffers.handlermethod.api;
++
++import com.jayway.jsonpath.JsonPath;
++import com.ohgiraffers.handlermethod.dto.AiSearchRequestCreateRequest;
++import com.ohgiraffers.handlermethod.dto.ConsultationMemoCreateRequest;
++import com.ohgiraffers.handlermethod.dto.LegalIntakeCreateRequest;
++import com.ohgiraffers.handlermethod.legal.FastApiGuidanceClient;
++import com.ohgiraffers.handlermethod.repository.AiSearchRequestRepository;
++import com.ohgiraffers.handlermethod.repository.ConsultationMemoRepository;
++import com.ohgiraffers.handlermethod.repository.LegalIntakeRepository;
++import com.ohgiraffers.handlermethod.riskengine.PrivacyOutputGuardService;
++import com.ohgiraffers.handlermethod.security.JwtTokenProvider;
++import com.ohgiraffers.handlermethod.service.IntakeDeletionService;
++import com.ohgiraffers.handlermethod.service.LegalIntakeRecordService;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
++import org.springframework.http.MediaType;
++import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
++import org.springframework.security.core.Authentication;
++import org.springframework.security.core.authority.SimpleGrantedAuthority;
++import org.springframework.test.context.bean.override.mockito.MockitoBean;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.transaction.annotation.Transactional;
++import tools.jackson.databind.ObjectMapper;
++
++import java.util.List;
++import java.util.Optional;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.ArgumentMatchers.eq;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++/** Guidance is kept once on the caller's own intake, and an intake can be deleted with everything under it. */
++@SpringBootTest(properties = {"spring.jpa.show-sql=false", "search.enabled=false"})
++@AutoConfigureMockMvc
++@Transactional
++class IntakeGuidanceStorageIntegrationTest {
++    @Autowired MockMvc mvc;
++    @Autowired JwtTokenProvider tokens;
++    @Autowired LegalIntakeRecordService records;
++    @Autowired LegalIntakeRepository intakes;
++    @Autowired ConsultationMemoRepository memos;
++    @Autowired AiSearchRequestRepository searches;
++    @Autowired IntakeDeletionService deletion;
++    @Autowired PrivacyOutputGuardService privacy;
++    @Autowired ObjectMapper mapper;
++    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
++    @MockitoBean FastApiGuidanceClient guidance;
++
++    static final String STATEMENT = "임대인이 보증금을 돌려주지 않습니다. 연락처 010-1234-5678";
++    static final String BODY = """
++            {"inquiryPurpose":"절차 안내","caseType":"CIVIL","partyPosition":"원고",
++             "coreStatement":"%s","desiredNextStep":"절차 안내","documents":[]}
++            """.formatted(STATEMENT);
++
++    Authentication user(String name) {
++        return UsernamePasswordAuthenticationToken.authenticated(name, null, List.of(new SimpleGrantedAuthority(
++                name.equals("admin") ? "ROLE_ADMIN" : name.startsWith("lawyer") ? "ROLE_LAWYER" : "ROLE_USER")));
++    }
++
++    String jwt(String name) {
++        return "Bearer " + tokens.createToken(name, user(name).getAuthorities().iterator().next().getAuthority());
++    }
++
++    long create(String owner) {
++        return records.create(mapper.readValue(BODY, LegalIntakeCreateRequest.class), user(owner)).id();
++    }
++
++    /** What the receipt page sends: the stored fields with the statement masked, and no intake id. */
++    String receipt(String extra) {
++        String masked = privacy.mask(STATEMENT).content();
++        return """
++                {"sessionId":"web","inquiryPurpose":"절차 안내","caseType":"CIVIL","partyRole":"원고",
++                 "desiredNextStep":"절차 안내","documents":[],"coreFact":"%s"%s}
++                """.formatted(masked, extra);
++    }
++
++    @Test
++    void guidanceIsKeptOnTheOwnIntakeAndAReloadDoesNotCallTheModelAgain() throws Exception {
++        long id = create("user");
++        when(guidance.guide(anyString(), anyString(), any(), anyString(), anyString()))
++                .thenReturn(Optional.of(new FastApiGuidanceClient.Answer("내용증명을 먼저 보내세요.", true)));
++
++        for (int load = 0; load < 2; load++) {
++            mvc.perform(post("/api/legal-intake/minimal").header("Authorization", jwt("user"))
++                            .contentType(MediaType.APPLICATION_JSON).content(receipt("")))
++                    .andExpect(status().isOk())
++                    .andExpect(jsonPath("$.clientGuideMessage").value("내용증명을 먼저 보내세요."))
++                    .andExpect(jsonPath("$.recordId").value(id));
++        }
++        verify(guidance, times(1)).guide(eq("CIVIL"), eq(privacy.mask(STATEMENT).content()), eq("절차 안내"),
++                anyString(), eq("intake-" + id));
++        assertThat(intakes.findById(id).orElseThrow().getAiGuidance()).isEqualTo("내용증명을 먼저 보내세요.");
++    }
++
++    @Test
++    void aTemporaryAnswerIsShownButNotKept() throws Exception {
++        long id = create("user");
++        when(guidance.guide(anyString(), anyString(), any(), anyString(), anyString()))
++                .thenReturn(Optional.of(new FastApiGuidanceClient.Answer("요청이 많아요. 1분 뒤에 다시 시도해 주세요.", false)));
++        mvc.perform(post("/api/legal-intake/minimal").header("Authorization", jwt("user"))
++                        .contentType(MediaType.APPLICATION_JSON).content(receipt("")))
++                .andExpect(status().isOk());
++        assertThat(intakes.findById(id).orElseThrow().getAiGuidance()).isNull();
++    }
++
++    @Test
++    void anotherUsersIntakeIsNeitherMatchedNorReachableById() throws Exception {
++        long id = create("user");
++        when(guidance.guide(anyString(), anyString(), any(), anyString(), any()))
++                .thenReturn(Optional.of(new FastApiGuidanceClient.Answer("안내", true)));
++        String body = mvc.perform(post("/api/legal-intake/minimal").header("Authorization", jwt("user2"))
++                        .contentType(MediaType.APPLICATION_JSON).content(receipt("")))
++                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
++        assertThat((Object) JsonPath.read(body, "$.recordId")).isNull();
++        mvc.perform(post("/api/legal-intake/minimal").header("Authorization", jwt("user2"))
++                        .contentType(MediaType.APPLICATION_JSON).content(receipt(",\"intakeId\":" + id)))
++                .andExpect(status().isForbidden());
++        assertThat(intakes.findById(id).orElseThrow().getAiGuidance()).isNull();
++    }
++
++    @Test
++    void assignedLawyerOrAdminDeletesAnIntakeWithEverythingUnderIt() throws Exception {
++        long id = create("user");
++        records.assignLawyer(id, "lawyer", user("admin"));
++        records.createMemo(id, new ConsultationMemoCreateRequest("검토", List.of()), user("lawyer"));
++        records.createSearchRequest(id, new AiSearchRequestCreateRequest("확인", null), user("user"));
++
++        for (String who : List.of("user", "user2", "lawyer2")) {
++            mvc.perform(delete("/api/intakes/" + id).header("Authorization", jwt(who)))
++                    .andExpect(status().isForbidden());
++        }
++        mvc.perform(delete("/api/intakes/" + id).header("Authorization", jwt("lawyer")))
++                .andExpect(status().isNoContent());
++        assertThat(intakes.findById(id)).isEmpty();
++        assertThat(memos.findByIntakeIdOrderByCreatedAtDescIdDesc(id)).isEmpty();
++        assertThat(searches.findAll()).noneMatch(search -> search.getIntakeId().equals(id));
++        mvc.perform(delete("/api/intakes/" + id).header("Authorization", jwt("admin")))
++                .andExpect(status().isNotFound());
++
++        long second = create("user");
++        mvc.perform(delete("/api/intakes/" + second).header("Authorization", jwt("admin")))
++                .andExpect(status().isNoContent());
++        verify(guidance, never()).guide(anyString(), anyString(), any(), anyString(), any());
++    }
++
++    @Test
++    void retentionIsOffByDefaultAndDeletesOnlyOlderRecordsWhenSet() {
++        long old = create("user");
++        long recent = create("user");
++        jdbc.update("update legal_intake set created_at = ? where id = ?",
++                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(40)), old);
++        assertThat(deletion.purgeOlderThan(0)).isZero();
++        assertThat(intakes.findById(old)).isPresent();
++        assertThat(deletion.purgeOlderThan(30)).isEqualTo(1);
++        assertThat(intakes.findById(old)).isEmpty();
++        assertThat(intakes.findById(recent)).isPresent();
++    }
++}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/config/DemoAdminAccountTest.java b/src/test/java/com/ohgiraffers/handlermethod/config/DemoAdminAccountTest.java
 new file mode 100644
 index 0000000..e5f3ca0
@@ -1062,10 +1657,10 @@ index 0000000..e5f3ca0
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
 new file mode 100644
-index 0000000..cd7b212
+index 0000000..c7913df
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClientTest.java
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,115 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
 +import com.sun.net.httpserver.HttpServer;
@@ -1096,39 +1691,51 @@ index 0000000..cd7b212
 +    }
 +
 +    @Test
-+    void sendsMaskedFactsWithAUserBoundSessionAndReturnsTheGuidance() throws IOException {
-+        start("{\"intakeId\":7,\"clientName\":\"의뢰인\"}", "{\"intakeId\":7,\"answer\":\"계약서를 준비하세요.\",\"model\":\"fake\"}");
-+        Optional<String> answer = client(url()).guide("ELECTRONIC_LITIGATION", "보증금 010-1234-****", null, "user");
++    void sendsMaskedFactsInOneStatelessCallWithAUserBoundSession() throws IOException {
++        start("{\"answer\":\"계약서를 준비하세요.\",\"model\":\"fake\"}");
++        Optional<FastApiGuidanceClient.Answer> answer = client(url())
++                .guide("ELECTRONIC_LITIGATION", "보증금 010-1234-****", null, "member:7", "intake-7");
 +
-+        assertThat(answer).contains("계약서를 준비하세요.");
-+        assertThat(calls).hasSize(2);
-+        assertThat(calls.get(0)).contains("POST /api/intakes", "\"caseType\":\"OTHER\"", "보증금 010-1234-****",
-+                "X-Session-ID=" + FastApiGuidanceClient.sessionId("user"), "Upgrade=null");
-+        assertThat(calls.get(1)).startsWith("POST /api/intakes/7/guidance");
++        assertThat(answer).contains(new FastApiGuidanceClient.Answer("계약서를 준비하세요.", true));
++        assertThat(calls).hasSize(1);
++        assertThat(calls.get(0)).contains("POST /api/guidance", "\"caseType\":\"OTHER\"", "보증금 010-1234-****",
++                "X-Session-ID=" + FastApiGuidanceClient.sessionId("member:7"), "Idempotency-Key=intake-7",
++                "Upgrade=null");
++        assertThat(calls.get(0)).doesNotContain("clientName");
 +    }
 +
 +    @Test
-+    void returnsTheBlockMessageWhenFastApiBlocksTheInput() throws IOException {
-+        start("{\"blocked\":true,\"reasonCode\":\"BLOCKED_UNAUTHORIZED_REFERENCE\",\"answer\":\"보안 정책상 처리할 수 없는 요청입니다.\"}", "{}");
-+        assertThat(client(url()).guide("CIVIL", "https://example.com", null, "user"))
-+                .contains("보안 정책상 처리할 수 없는 요청입니다.");
++    void sendsNoKeyWhenThereIsNone() throws IOException {
++        start("{\"answer\":\"안내\"}");
++        client(url()).guide("CIVIL", "보증금", "", "member:7", null);
++        assertThat(calls.get(0)).contains("Idempotency-Key=null").doesNotContain("desiredNextStep\":\"\"");
++    }
++
++    @Test
++    void keepsAPolicyBlockButNotATemporaryOne() throws IOException {
++        start("{\"blocked\":true,\"reasonCode\":\"BLOCKED_UNAUTHORIZED_REFERENCE\",\"answer\":\"보안 정책상 처리할 수 없는 요청입니다.\"}");
++        assertThat(client(url()).guide("CIVIL", "https://example.com", null, "user", null))
++                .contains(new FastApiGuidanceClient.Answer("보안 정책상 처리할 수 없는 요청입니다.", true));
++        server.stop(0);
++        start("{\"blocked\":true,\"reasonCode\":\"DYNAMIC_SESSION_BLOCKED\",\"answer\":\"잠시 뒤 다시 시도해 주세요.\"}");
++        assertThat(client(url()).guide("CIVIL", "보증금", null, "user", null))
++                .contains(new FastApiGuidanceClient.Answer("잠시 뒤 다시 시도해 주세요.", false));
++    }
++
++    @Test
++    void rate_limited_reply_shows_notice_not_fallback_and_is_not_kept() throws IOException {
++        start("{}", 429);
++        assertThat(client(url()).guide("CIVIL", "보증금", null, "user", null))
++                .contains(new FastApiGuidanceClient.Answer("요청이 많아요. 1분 뒤에 다시 시도해 주세요.", false));
 +        assertThat(calls).hasSize(1);
 +    }
 +
 +    @Test
-+    void rate_limited_reply_shows_notice_not_fallback() throws IOException {
-+        start("{\"intakeId\":7}", "{}", 429);
-+        assertThat(client(url()).guide("CIVIL", "보증금", null, "user"))
-+                .contains("요청이 많아요. 1분 뒤에 다시 시도해 주세요.");
-+        assertThat(calls).hasSize(2);
-+    }
-+
-+    @Test
 +    void fallsBackWhenTheServiceIsOffOrFails() throws IOException {
-+        assertThat(client("").guide("CIVIL", "보증금", null, "user")).isEmpty();
++        assertThat(client("").guide("CIVIL", "보증금", null, "user", null)).isEmpty();
 +        assertThat(client("").enabled()).isFalse();
-+        start(null, null);
-+        assertThat(client(url()).guide("CIVIL", "보증금", null, "user")).isEmpty();
++        start(null);
++        assertThat(client(url()).guide("CIVIL", "보증금", null, "user", null)).isEmpty();
 +        assertThat(client(url()).enabled()).isTrue();
 +    }
 +
@@ -1140,23 +1747,21 @@ index 0000000..cd7b212
 +                .isNotEqualTo(FastApiGuidanceClient.sessionId("user2"));
 +    }
 +
-+    private void start(String intakeReply, String guidanceReply) throws IOException {
-+        start(intakeReply, guidanceReply, 200);
++    private void start(String reply) throws IOException {
++        start(reply, 200);
 +    }
 +
-+    private void start(String intakeReply, String guidanceReply, int guidanceStatus) throws IOException {
++    private void start(String reply, int status) throws IOException {
 +        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
 +        server.createContext("/", exchange -> {
 +            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-+            String path = exchange.getRequestURI().getPath();
-+            calls.add(exchange.getRequestMethod() + " " + path + " " + body
++            calls.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath() + " " + body
 +                    + " X-Session-ID=" + exchange.getRequestHeaders().getFirst("X-Session-ID")
++                    + " Idempotency-Key=" + exchange.getRequestHeaders().getFirst("Idempotency-Key")
 +                    + " Upgrade=" + exchange.getRequestHeaders().getFirst("Upgrade"));
-+            boolean guidance = path.endsWith("/guidance");
-+            String reply = guidance ? guidanceReply : intakeReply;
 +            byte[] bytes = (reply == null ? "{}" : reply).getBytes(StandardCharsets.UTF_8);
 +            exchange.getResponseHeaders().add("Content-Type", "application/json");
-+            exchange.sendResponseHeaders(reply == null ? 500 : guidance ? guidanceStatus : 200, bytes.length);
++            exchange.sendResponseHeaders(reply == null ? 500 : status, bytes.length);
 +            exchange.getResponseBody().write(bytes);
 +            exchange.close();
 +        });
