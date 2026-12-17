@@ -26,6 +26,7 @@
 | 7 | 공부자료 | [AI 보안 스터디 가이드](docs/SECURITY_STUDY_GUIDE.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_STUDY_GUIDE.md) | 2026-12-16 | 강사 시점 공부 노트. 재설계 보안 흐름도(간단한 한 장, 전체, 부분 확대), 리팩토링 이유와 방법 요약표, 항목별 자세한 설명 |
 | 8 | 개발 환경 점검 | [로컬 구동 검증](docs/LOCAL_ENVIRONMENT_CHECK.md) | v2 | 2026-12-17 | night/legal-1217을 Windows에서 Docker 없이 FastAPI·Spring·화면까지 띄워 확인. 자동 시험 결과, 미확인 항목, 실행 명령 |
 | 9 | 진행 현황 | [남은 작업 현황](docs/REMAINING_WORK.md) | v2 | 2026-12-17 | A안 완료 항목과 OpenShell 실측 등 남은 검증 작업 |
+| 10 | 개발환경설정 | [환경설정.md](docs/환경설정.md) | v1 | 2026-12-17 | Windows PowerShell에서 Docker 없이 FastAPI·Spring Boot·React를 실행하는 데 필요한 도구, 로컬 접속 주소, 실행 명령 |
 <!-- docs:end -->
 
 <img width="440" height="440" alt="judge-penguin-samo" src="https://github.com/user-attachments/assets/a13f402e-8dd9-435b-85ad-0c3299c65c86" />
