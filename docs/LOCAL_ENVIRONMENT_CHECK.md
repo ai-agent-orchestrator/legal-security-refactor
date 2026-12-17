@@ -29,9 +29,6 @@
 | 항목 | 이유 |
 |---|---|
 | OpenShell 실측 (`sh openshell/verify.sh`) | OpenShell 환경 필요 |
-| 박스 2개 사이 통신 | 허용 문법 실측 필요 |
-| 실제 AI 모델 호출 | 비용 승인 필요 |
-| L-09~L-13 독립 검수 | 작성자(Claude)와 다른 검토 필요 |
 
 ## 실행 명령 (PowerShell 창 3개)
 

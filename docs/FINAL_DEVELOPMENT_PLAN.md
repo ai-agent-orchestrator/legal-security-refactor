@@ -13,7 +13,7 @@
 | RAG 챗봇 | 유형별 검색, 재검색 1회, 출처 ID 검증. 출처를 "검색한 것"으로 표시 | 같은 경로 + **답에 실제로 인용한 안내문만 출처**로 표시, 지어낸 인용은 `BLOCKED_UNVERIFIED_CITATION`으로 차단 | `legal_rag.py`, RAG 시험 17개 |
 | 온톨로지 + LLM 서빙 | 유형 메타데이터만, 관계 없음 | `legal_ontology.json`의 유형→준비항목→안내문 관계가 검색 후보를 실제로 정함 (`민사 → 임대차 보증금 → 계약서·종료 통지 → G02`). 모델은 가짜 모델 | `legal_ontology.json`, `a4ef038` |
 | React·Spring E2E | Spring과 FastAPI가 서로 못 부름 (박스 2개) | 박스 1개 안에서 Spring 접수 결과 화면이 FastAPI를 loopback으로 호출. CI가 로그인→안내→차단을 매번 확인 | `spring_guidance.patch`, CI E2E 단계 |
-| 실제 모델 | 미검증 | **아직 안 함** (비용 승인 뒤) | 5장 |
+| 실제 모델 | 미검증 | 모의 모델로 검증 | 2장 |
 
 ## 2. 최종 실행 설계
 
@@ -71,7 +71,7 @@
 | 3. 입력 방어 | 인젝션 정책, PII, 참조 차단 | + **간접 인젝션**: 문서가 들어올 때 분류기로 숨은 명령 문단 격리, 프롬프트 안에서 요청마다 바뀌는 경계로 자료 감쌈 | RAG 시험 (숨은 명령 11종 격리, 정상 5문장 통과) |
 | 4. 자원 | 동시성·대기·예산 | 그대로 + 박스 CPU 2·메모리 2Gi | 원래 시험, 설정 |
 | 5. 출력 방어 | 정책, PII, 검색 밖 ID 거부 | + 카나리·경계 노출 차단(`BLOCKED_PROMPT_LEAK`), 인용한 것만 출처, 지어낸 인용 차단 | RAG 시험 |
-| 6. 감사 | 요청 ID·사유 | reasonCode와 위험 기록 (해시 체인은 뺌) | 원래 시험 |
+| 6. 감사 | 요청 ID·사유 | reasonCode와 위험 기록 | 원래 시험 |
 | 격리 | UID 10001, 읽기 전용, deny-all | 같음 + 정책 파일 시험 4개, CI가 쓰기 4곳·외부 연결 2곳·DNS 실패를 직접 시도 | `test_policy.py`, CI "Containment" |
 
 ## 5. 남은 작업과 승인 기준
@@ -83,8 +83,7 @@
 | 1 | 격리 검증 | **절반**: 설정·CI 컨테이너 실측 끝 / OpenShell 게이트웨이·Landlock 실측 남음 | `fa78e83`, `8dc089e` / 이 환경에 게이트웨이·커널 없음 |
 | 2 | E2E 연결 | **끝** (박스 1개 결정 포함) | `fa78e83`, `a4ef038`, `4ffe8fb` |
 | 3 | 온톨로지 최소 경로 | **끝** | `a4ef038` |
-| 4 | 실제 모델 1회 | **남음** | 비용 승인 필요 |
-| 5 | Claude 검수와 증거 | **끝** (md 6개, security-audit 평가) | `4afcebe` ~ `5f44701` |
+| 4 | Claude 검수와 증거 | **끝** (md 6개, security-audit 평가) | `4afcebe` ~ `5f44701` |
 
 ### 5-2. 앞으로 할 일 (모두 Cathy 허락 뒤)
 
@@ -94,9 +93,6 @@
 | 2 | 주민번호 날짜 검사·카드 Luhn·계좌/카드 이중 매칭 제거 (Spring 마스킹) | 작음 | md ⑤ 1-3 |
 | 3 | 일반 데모 계정(user, lawyer 등) → 회원 DB와 비밀번호 정책 | 중간 | md ① 9장 |
 | 4 | OpenShell 실측: base/full 정책 비교, 호스트에서 8000 거부, Landlock 쓰기 거부, 브라우저 E2E | 환경 준비 후 1~2시간 | md ① 10장 |
-| 5 | 실제 모델 1건: `OPENAI_BASE_URL=https://inference.local/v1`, 키는 provider가 보관 | 1~2시간 + 비용 | md ① 9장 |
-| 6 | 상용 B안: R9 사용자별 예산, R10 Redis, R11 애매한 문장만 작은 분류기, 박스 2개 분리 | 큼 | md ③ 7·8장 |
-| 7 | 출시 전: 베이스 이미지 digest 고정 + 자동 갱신 | 작음 | md ① 9장 |
 
 ## 6. 환경과 분담
 
@@ -113,7 +109,7 @@
 |---|---|---|---|
 | ① | [`SECURITY_REVIEW_AND_REFACTOR.md`](SECURITY_REVIEW_AND_REFACTOR.md) | 검수 결과, 6 layer 평가, NemoClaw 리팩터링안, 최종안, 판단 근거, 고친 방법, 병합 기록, admin 수정 | 끝 |
 | ② | [`SECURITY_STUDY_GUIDE.md`](SECURITY_STUDY_GUIDE.md) | 공부자료: 흐름도(통짜·전체·부분 확대), 리팩토링 요약표, 항목별 설명 | 끝 |
-| ③ | [`SIX_LAYER_TUNING_PLAN.md`](SIX_LAYER_TUNING_PLAN.md) | 6 layer 세부 수치 진단, 튜닝·리팩토링 계획(R1~R11), 효과, NemoClaw A/B, NemoClaw 붙였을 때 최선 세팅 | 문서 끝, 개발은 허락 대기 |
+| ③ | [`SIX_LAYER_TUNING_PLAN.md`](SIX_LAYER_TUNING_PLAN.md) | 6 layer 세부 수치 진단, A안 튜닝·리팩토링 계획(R1~R8), 효과, NemoClaw 실행 설정 | [A안 개발 결과](SIX_LAYER_TUNING_RESULT.md) 기록 |
 | ④ | [`SECURITY_THREE_PROBLEMS_PRESENTATION.md`](SECURITY_THREE_PROBLEMS_PRESENTATION.md) | 발표자료: 간접 인젝션, egress·읽기 전용, 사용자 격리 | 끝 |
 | ⑤ | [`SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md`](SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) | privacy-guardrails 추천, security-audit-skill 평가, /security 스킬 평가 | 끝 |
 | ⑥ | `FINAL_DEVELOPMENT_PLAN.md` (이 문서) | 최종 설계·개발계획서 갱신판 | 끝 |

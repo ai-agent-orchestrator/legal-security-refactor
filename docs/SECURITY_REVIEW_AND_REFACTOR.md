@@ -5,7 +5,7 @@
 | 대상 | `legal-security-refactor` (옛 이름 homework-legal-security) 기준판 `430dee4` (브랜치 `codex/agentic-rag`) |
 | 합쳐지는 코드 | `legal-ai-intake-system@6c0be1a` (React·Spring), `legal-intake-fastapi-lab@c351a65` (FastAPI 보안 파이프라인), `langchain-rag-research-agent` (온톨로지 규칙 모양만 참고) |
 | 보안 설계 기준 | `ai-security-architecture@843e0d0` (통제 37개, 12개 영역) |
-| 검수 관점 | 수석 소프트웨어 아키텍트 + 시니어 보안 아키텍트, 최소 코딩 원칙 (보안 리팩터링 실습과 공부용) |
+| 검수 관점 | 수석 소프트웨어 아키텍트 + 시니어 보안 아키텍트 (보안 리팩터링 실습과 공부용) |
 | 수정 브랜치 | `claude/project-thread-jea7up` (기준 브랜치 병합은 Cathy 허락 뒤) |
 | 수정 커밋 | `fa78e83` 차단 결함 4개, `a4ef038` 나머지 고칠 목록, `4ffe8fb` CI가 잡은 연결 버그 |
 | 비용 원칙 | 실제 모델은 한 번도 호출하지 않음. 모든 시험은 가짜 모델(FAKE_LLM) 기준 |
@@ -162,7 +162,7 @@ provider가 붙으면 OpenShell이 그 provider의 송신 규칙을 정책에 �
 `langchain-rag-research-agent`의 RuleLabeler 코드를 통째로 가져오면 저장소 간 결합이 생기고 패치가 커져요. 필요한 건 "개념, 사건유형, 단서 단어, 근거 안내문"의 관계뿐이라 그 모양만 빌려 JSON 10줄로 만들었어요. 로딩할 때 안내문 번호와 사건유형이 실제 자료와 맞는지 검사하고, 틀리면 검색을 멈춰요 (`RETRIEVAL_UNAVAILABLE`). 오타 하나로 엉뚱한 근거가 섞이는 걸 막기 위해서예요.
 
 ### 7-9. 왜 Spring AI 코드를 지우지 않고 껐나
-지우는 게 깔끔하지만 남의 원본(`legal-ai-intake-system`)을 크게 바꾸는 패치가 돼요. 최소 코딩 원칙에 맞게 주소만 닫힌 포트로 돌려서 아무것도 못 부르게 했어요. Spring의 NeMo 클라이언트가 FastAPI에 없는 경로(`/v1/input-rails/check`)를 부르던 계약 불일치도 같은 방법으로 무력화됐어요.
+지우는 게 깔끔하지만 남의 원본(`legal-ai-intake-system`)을 크게 바꾸는 패치가 돼요. 주소만 닫힌 포트로 돌려서 아무것도 못 부르게 했어요. Spring의 NeMo 클라이언트가 FastAPI에 없는 경로(`/v1/input-rails/check`)를 부르던 계약 불일치도 같은 방법으로 무력화됐어요.
 
 ### 7-10. 왜 시험 단계를 이미지 빌드에 묶었나
 시험을 별도 명령으로 두면 누군가 안 돌리고 넘어갈 수 있어요. 최종 이미지가 시험 단계의 결과 파일을 복사하게 하면, 시험이 실패하는 순간 이미지 자체가 만들어지지 않아요. 이번 회귀가 가려졌던 원인을 구조로 막은 거예요.

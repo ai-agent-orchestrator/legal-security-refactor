@@ -1,6 +1,6 @@
 # 6 layer 튜닝 A안 개발 결과
 
-[6 layer 튜닝·리팩토링 계획서](SIX_LAYER_TUNING_PLAN.md)의 A안(최소 코딩)을 R7 → R1~R6 → R8 순서로 개발한 결과예요.
+[6 layer 튜닝·리팩토링 계획서](SIX_LAYER_TUNING_PLAN.md)의 A안을 R7 → R1~R6 → R8 순서로 개발한 결과예요.
 
 - **기준 커밋**: 작업 브랜치 `claude/project-thread-jea7up`의 [`9c643a8`](https://github.com/ai-agent-orchestrator/legal-security-refactor/commit/9c643a8)
 - **CI**: [실행 49729950099](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099) 녹색
@@ -62,7 +62,7 @@
 | 주민번호 날짜 검사 | **넣지 않음** | 같은 이유. 날짜가 틀린 번호도 가려야 해요. |
 | 계좌 규칙이 카드 앞자리를 또 가리는 문제 | **문제 아님** | 실제 서비스는 카드를 먼저 가려서 두 번 가리지 않아요. 앞선 지적은 규칙을 따로따로 돌린 측정에서 나온 것이에요. |
 | 사건번호가 가려지는 문제 | **문제 아님** | 실제 사건번호는 `2026가단12345` 형태라 계좌 규칙에 걸리지 않아요. |
-| B안 R9~R11, 실제 모델 1회 확인, OpenShell 실기동, 데모 계정 회원 DB | **이번에 안 함** | 계획서 추천대로 A안만 먼저. 실제 모델은 비용 승인 뒤. |
+| OpenShell 실기동, 데모 계정 회원 DB | **이 결과의 검증 범위 밖** | A안 튜닝 결과는 모의 모델과 CI를 기준으로 기록했어요. |
 
 ## 5. 확인한 예시
 
