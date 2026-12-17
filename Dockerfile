@@ -119,8 +119,8 @@ COPY --chmod=0555 <<'START_WEB' /opt/legal/start-web
 #!/bin/sh
 set -eu
 # Two-box layout (not the default): Spring only. The AI box address comes from the box environment.
-if [ "$#" -gt 0 ] || [ -z "${LEGAL_AI_URL:-}" ]; then
-    echo "usage: LEGAL_AI_URL=<ai box url> start-web" >&2
+if [ "$#" -gt 0 ] || [ -z "${LEGAL_AI_URL:-}" ] || [ -z "${LEGAL_SPLIT_BRIDGE_TOKEN:-}" ]; then
+    echo "start-web requires LEGAL_AI_URL and LEGAL_SPLIT_BRIDGE_TOKEN" >&2
     exit 2
 fi
 export HOME=/tmp
@@ -148,6 +148,10 @@ if [ "$#" -gt 0 ]; then
     export FAKE_LLM=false OPENAI_BASE_URL=https://inference.local/v1
     export GENERATION_CONCURRENT=4 GENERATION_WAITERS=8 GENERATION_WAIT_SECONDS=8
     export OPENAI_TIMEOUT_SECONDS=15 GENERATION_TIMEOUT_SECONDS=18
+fi
+if [ "${AI_BIND:-127.0.0.1}" != "127.0.0.1" ] && [ -z "${LEGAL_SPLIT_BRIDGE_TOKEN:-}" ]; then
+    echo "a non-loopback AI_BIND requires LEGAL_SPLIT_BRIDGE_TOKEN" >&2
+    exit 2
 fi
 cd /opt/legal/intake
 exec /opt/legal/venv/bin/python -m uvicorn app.main:app --host "${AI_BIND:-127.0.0.1}" --port 8000

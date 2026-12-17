@@ -101,12 +101,12 @@ index ee4977d..a86b02c 100644
      @Bean
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
 new file mode 100644
-index 0000000..63d167e
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/legal/FastApiGuidanceClient.java
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,126 @@
 +package com.ohgiraffers.handlermethod.legal;
 +
++import org.springframework.beans.factory.annotation.Autowired;
 +import org.springframework.beans.factory.annotation.Value;
 +import org.springframework.http.MediaType;
 +import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -134,10 +134,16 @@ index 0000000..63d167e
 +
 +    private final RestClient restClient;
 +
++    FastApiGuidanceClient(RestClient.Builder builder, String baseUrl, long timeoutMs) {
++        this(builder, baseUrl, timeoutMs, "");
++    }
++
++    @Autowired
 +    public FastApiGuidanceClient(
 +            RestClient.Builder builder,
 +            @Value("${legal.guidance.base-url:}") String baseUrl,
-+            @Value("${legal.guidance.timeout-ms:35000}") long timeoutMs
++            @Value("${legal.guidance.timeout-ms:35000}") long timeoutMs,
++            @Value("${LEGAL_SPLIT_BRIDGE_TOKEN:}") String bridgeToken
 +    ) {
 +        if (baseUrl == null || baseUrl.isBlank()) {
 +            this.restClient = null;
@@ -150,7 +156,11 @@ index 0000000..63d167e
 +                .version(HttpClient.Version.HTTP_1_1)
 +                .connectTimeout(Duration.ofMillis(Math.min(timeoutMs, 2000))).build());
 +        factory.setReadTimeout(Duration.ofMillis(timeoutMs));
-+        this.restClient = builder.clone().baseUrl(baseUrl).requestFactory(factory).build();
++        var configured = builder.clone().baseUrl(baseUrl).requestFactory(factory);
++        if (!bridgeToken.isBlank()) {
++            configured.defaultHeader("X-Legal-Bridge-Token", bridgeToken);
++        }
++        this.restClient = configured.build();
 +    }
 +
 +    /** True when a FastAPI address is set, so an empty answer means the AI guidance failed. */
