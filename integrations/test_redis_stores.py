@@ -201,7 +201,42 @@ class RedisAdmissionTest(unittest.IsolatedAsyncioTestCase):
 
 
 # Spawn whole interpreters so an in-process semaphore cannot satisfy this check.
-_ADMISSION_WORKER = "\nimport asyncio\nimport os\nimport sys\nfrom urllib.parse import urlsplit\nfrom redis.asyncio import Redis\nfrom app.security.redis_admission import RedisAdmissionManager\n\nasync def run():\n    namespace = sys.argv[1]\n    url = urlsplit(os.environ[\"REDIS_TEST_URL\"])._replace(path=\"/15\").geturl()\n    async with Redis.from_url(url, socket_timeout=0.25) as client:\n        manager = RedisAdmissionManager(client, 4, 8, 4, 1, namespace=namespace)\n        await client.incr(namespace + \":ready\")\n        async with asyncio.timeout(5):\n            while not await client.exists(namespace + \":go\"):\n                await asyncio.sleep(0.01)\n\n        async def request():\n            async with manager.lease():\n                await client.eval(\n                    \"local n = redis.call('INCR', KEYS[1]); \"\n                    \"local max = tonumber(redis.call('GET', KEYS[2]) or '0'); \"\n                    \"if n > max then redis.call('SET', KEYS[2], n) end; return n\",\n                    2, namespace + \":executing\", namespace + \":peak\",\n                )\n                try:\n                    await asyncio.sleep(0.18)\n                finally:\n                    await client.decr(namespace + \":executing\")\n                await client.incr(namespace + \":done\")\n\n        await asyncio.gather(*(request() for _ in range(6)))\n\nasyncio.run(run())\n"
+_ADMISSION_WORKER = """
+import asyncio
+import os
+import sys
+from urllib.parse import urlsplit
+from redis.asyncio import Redis
+from app.security.redis_admission import RedisAdmissionManager
+
+async def run():
+    namespace = sys.argv[1]
+    url = urlsplit(os.environ["REDIS_TEST_URL"])._replace(path="/15").geturl()
+    async with Redis.from_url(url, socket_timeout=0.25) as client:
+        manager = RedisAdmissionManager(client, 4, 8, 4, 1, namespace=namespace)
+        await client.incr(namespace + ":ready")
+        async with asyncio.timeout(5):
+            while not await client.exists(namespace + ":go"):
+                await asyncio.sleep(0.01)
+
+        async def request():
+            async with manager.lease():
+                await client.eval(
+                    "local n = redis.call('INCR', KEYS[1]); "
+                    "local max = tonumber(redis.call('GET', KEYS[2]) or '0'); "
+                    "if n > max then redis.call('SET', KEYS[2], n) end; return n",
+                    2, namespace + ":executing", namespace + ":peak",
+                )
+                try:
+                    await asyncio.sleep(0.18)
+                finally:
+                    await client.decr(namespace + ":executing")
+                await client.incr(namespace + ":done")
+
+        await asyncio.gather(*(request() for _ in range(6)))
+
+asyncio.run(run())
+"""
 
 
 class RedisCrossProcessAdmissionTest(unittest.IsolatedAsyncioTestCase):
