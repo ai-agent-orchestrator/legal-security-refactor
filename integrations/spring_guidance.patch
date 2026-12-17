@@ -20,12 +20,13 @@ index 0000000..d226c16
 +    }
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
-index ee4977d..a86b02c 100644
+index ee4977d..bb9ffa2 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
 +++ b/src/main/java/com/ohgiraffers/handlermethod/config/SecurityConfig.java
-@@ -1,10 +1,13 @@
+@@ -1,10 +1,14 @@
  package com.ohgiraffers.handlermethod.config;
  
++import com.ohgiraffers.handlermethod.member.DisabledMembers;
 +import com.ohgiraffers.handlermethod.member.LegalMemberRepository;
 +import com.ohgiraffers.handlermethod.member.MemberUserDetailsService;
  import com.ohgiraffers.handlermethod.support.SecurityMetricRecorder;
@@ -37,7 +38,7 @@ index ee4977d..a86b02c 100644
  import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
  import org.springframework.context.annotation.Bean;
  import org.springframework.context.annotation.Configuration;
-@@ -12,9 +15,8 @@ import org.springframework.core.annotation.Order;
+@@ -12,9 +16,8 @@ import org.springframework.core.annotation.Order;
  import org.springframework.http.HttpMethod;
  import org.springframework.security.config.Customizer;
  import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -49,7 +50,7 @@ index ee4977d..a86b02c 100644
  import org.springframework.security.web.SecurityFilterChain;
  import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
  import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
-@@ -29,9 +31,10 @@ public class SecurityConfig {
+@@ -29,9 +32,10 @@ public class SecurityConfig {
       * Actuator endpoints are handled by actuatorSecurity (ADMIN Basic) and are not listed here.
       */
  
@@ -61,7 +62,17 @@ index ee4977d..a86b02c 100644
              "/api/intakes/classify-preview",
              "/api/intake-events"
      };
-@@ -130,7 +133,6 @@ public class SecurityConfig {
+@@ -119,7 +123,8 @@ public class SecurityConfig {
+     @Bean
+     @Order(2)
+     SecurityFilterChain applicationSecurity(HttpSecurity http,
+-                                            UrlBasedCorsConfigurationSource corsConfigurationSource) throws Exception {
++                                            UrlBasedCorsConfigurationSource corsConfigurationSource,
++                                            DisabledMembers disabledMembers) throws Exception {
+         return http
+                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
+                 .authorizeHttpRequests(auth -> auth
+@@ -130,33 +135,26 @@ public class SecurityConfig {
                          .requestMatchers(AUTHENTICATED_APIS).authenticated()
                          // Default deny: a new /api endpoint stays closed until it is listed above.
                          .requestMatchers("/api/**").denyAll()
@@ -69,7 +80,12 @@ index ee4977d..a86b02c 100644
                          .anyRequest().permitAll())
                  .csrf(csrf -> csrf.disable())
                  .headers(headers -> headers.frameOptions(frameOptions -> frameOptions.sameOrigin()))
-@@ -142,21 +144,15 @@ public class SecurityConfig {
+                 .exceptionHandling(exceptions -> exceptions
+                         .authenticationEntryPoint(jwtAuthenticationEntryPoint)
+                         .accessDeniedHandler(jwtAccessDeniedHandler))
+-                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider),
++                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, disabledMembers::isDisabled),
+                         UsernamePasswordAuthenticationFilter.class)
                  .build();
      }
  
@@ -285,6 +301,94 @@ index 627a31a..f41f8e2 100644
      private String normalizeCaseType(String selectedCaseType, String coreFact) {
          String selected = normalize(selectedCaseType);
          if (isSupportedCaseType(selected) && !"UNKNOWN".equals(selected)) {
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/AdminAccountBootstrap.java b/src/main/java/com/ohgiraffers/handlermethod/member/AdminAccountBootstrap.java
+new file mode 100644
+index 0000000..5acff3e
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/AdminAccountBootstrap.java
+@@ -0,0 +1,57 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.nio.charset.StandardCharsets;
++import java.time.Clock;
++import java.util.regex.Pattern;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.boot.ApplicationArguments;
++import org.springframework.boot.ApplicationRunner;
++import org.springframework.security.crypto.password.PasswordEncoder;
++import org.springframework.stereotype.Component;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * Creates the firm administrator from LEGAL_ADMIN_PASSWORD (and LEGAL_ADMIN_USERNAME, default firm_admin).
++ * The administrator then makes every other account; public signup stays off.
++ */
++@Component
++public class AdminAccountBootstrap implements ApplicationRunner {
++    private static final Logger log = LoggerFactory.getLogger(AdminAccountBootstrap.class);
++    private static final Pattern USERNAME = Pattern.compile("[a-z0-9_]{3,30}");
++    private final LegalMemberRepository members;
++    private final PasswordEncoder encoder;
++    private final Clock clock;
++    private final String username;
++    private final String password;
++
++    public AdminAccountBootstrap(LegalMemberRepository members, PasswordEncoder encoder, Clock clock,
++                                 @Value("${legal.admin.username:firm_admin}") String username,
++                                 @Value("${legal.admin.password:}") String password) {
++        this.members = members;
++        this.encoder = encoder;
++        this.clock = clock;
++        this.username = username;
++        this.password = password;
++    }
++
++    @Override
++    @Transactional
++    public void run(ApplicationArguments args) {
++        if (password.isBlank()) {
++            log.info("administrator account not created");
++            return;
++        }
++        if (!USERNAME.matcher(username).matches() || "admin".equals(username)) {
++            throw new IllegalStateException("Administrator username must be 3-30 of a-z, 0-9, _ and not admin");
++        }
++        if (password.codePointCount(0, password.length()) < 12
++                || password.getBytes(StandardCharsets.UTF_8).length > 72) {
++            throw new IllegalStateException("Administrator password does not meet length requirements");
++        }
++        if (!members.existsByUsername(username)) {
++            members.save(new LegalMember(username, encoder.encode(password), MemberRole.ADMIN, clock.instant()));
++        }
++    }
++}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/DisabledMembers.java b/src/main/java/com/ohgiraffers/handlermethod/member/DisabledMembers.java
+new file mode 100644
+index 0000000..43277a2
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/DisabledMembers.java
+@@ -0,0 +1,19 @@
++package com.ohgiraffers.handlermethod.member;
++
++import org.springframework.stereotype.Component;
++import org.springframework.transaction.annotation.Transactional;
++
++/** Answers, per request, whether a token's user is a member account that has been disabled. */
++@Component
++public class DisabledMembers {
++    private final LegalMemberRepository members;
++
++    public DisabledMembers(LegalMemberRepository members) {
++        this.members = members;
++    }
++
++    @Transactional(readOnly = true)
++    public boolean isDisabled(String username) {
++        return members.findByUsername(username).map(member -> !member.isEnabled()).orElse(false);
++    }
++}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrap.java b/src/main/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrap.java
 new file mode 100644
 index 0000000..c7f681a
@@ -341,10 +445,10 @@ index 0000000..c7f681a
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java
 new file mode 100644
-index 0000000..6fafbeb
+index 0000000..39c4ee1
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/member/LegalMember.java
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,90 @@
 +package com.ohgiraffers.handlermethod.member;
 +
 +import jakarta.persistence.Column;
@@ -378,6 +482,10 @@ index 0000000..6fafbeb
 +
 +    private Instant lockedUntil;
 +
++    // A disabled member cannot sign in, and tokens issued before the change stop working too.
++    @Column(nullable = false, columnDefinition = "boolean default true")
++    private boolean enabled = true;
++
 +    @Column(nullable = false, updatable = false)
 +    private Instant createdAt;
 +
@@ -388,6 +496,22 @@ index 0000000..6fafbeb
 +        this.passwordHash = passwordHash;
 +        this.role = role;
 +        this.createdAt = createdAt;
++    }
++
++    public Long getId() {
++        return id;
++    }
++
++    public boolean isEnabled() {
++        return enabled;
++    }
++
++    void setEnabled(boolean enabled) {
++        this.enabled = enabled;
++    }
++
++    public Instant getCreatedAt() {
++        return createdAt;
 +    }
 +
 +    public String getUsername() {
@@ -497,24 +621,97 @@ index 0000000..67b95f6
 +        });
 +    }
 +}
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberAdminController.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberAdminController.java
+new file mode 100644
+index 0000000..0cdfb6d
+--- /dev/null
++++ b/src/main/java/com/ohgiraffers/handlermethod/member/MemberAdminController.java
+@@ -0,0 +1,65 @@
++package com.ohgiraffers.handlermethod.member;
++
++import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
++import com.ohgiraffers.handlermethod.member.MemberService.MemberSummary;
++import com.ohgiraffers.handlermethod.member.MemberService.SignupError;
++import com.ohgiraffers.handlermethod.member.MemberService.SignupResponse;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.NotBlank;
++import jakarta.validation.constraints.NotNull;
++import java.util.List;
++import java.util.Map;
++import org.springframework.http.HttpStatus;
++import org.springframework.http.ResponseEntity;
++import org.springframework.web.bind.annotation.ExceptionHandler;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * Firm administrator screens: create accounts (any role), list them, disable and enable them.
++ * The /api/admin/** rule in SecurityConfig limits every route here to ADMIN.
++ */
++@RestController
++@RequestMapping("/api/admin/members")
++public class MemberAdminController {
++    private final MemberService members;
++
++    public MemberAdminController(MemberService members) {
++        this.members = members;
++    }
++
++    @GetMapping
++    public List<MemberSummary> list() {
++        return members.list();
++    }
++
++    @PostMapping
++    public ResponseEntity<SignupResponse> create(@Valid @RequestBody CreateRequest request) {
++        return ResponseEntity.status(HttpStatus.CREATED)
++                .body(members.create(request.username(), request.password(), request.role()));
++    }
++
++    @PostMapping("/{username}/disable")
++    public ResponseEntity<Void> disable(@PathVariable String username) {
++        members.setEnabled(username, false);
++        return ResponseEntity.noContent().build();
++    }
++
++    @PostMapping("/{username}/enable")
++    public ResponseEntity<Void> enable(@PathVariable String username) {
++        members.setEnabled(username, true);
++        return ResponseEntity.noContent().build();
++    }
++
++    @ExceptionHandler(SignupError.class)
++    public ResponseEntity<Map<String, String>> handle(SignupError error) {
++        return ResponseEntity.status(error.status()).body(Map.of("code", error.getMessage()));
++    }
++
++    @JsonIgnoreProperties(ignoreUnknown = true)
++    public record CreateRequest(@NotBlank String username, @NotBlank String password, @NotNull MemberRole role) {}
++}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberRole.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberRole.java
 new file mode 100644
-index 0000000..44f9c96
+index 0000000..624d3c8
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/member/MemberRole.java
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,8 @@
 +package com.ohgiraffers.handlermethod.member;
 +
 +public enum MemberRole {
 +    USER,
-+    LAWYER
++    LAWYER,
++    /** Firm administrator: creates, disables and enables member accounts. */
++    ADMIN
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberService.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberService.java
 new file mode 100644
-index 0000000..e801da6
+index 0000000..486534d
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/member/MemberService.java
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,103 @@
 +package com.ohgiraffers.handlermethod.member;
 +
 +import java.nio.charset.StandardCharsets;
@@ -537,10 +734,12 @@ index 0000000..e801da6
 +    private final PasswordEncoder encoder;
 +    private final TransactionTemplate transaction;
 +    private final int maxMembers;
++    private final boolean publicSignup;
 +
 +    public MemberService(LegalMemberRepository members, PasswordEncoder encoder,
 +                         PlatformTransactionManager manager,
-+                         @Value("${legal.member.max-members:1000}") int maxMembers) {
++                         @Value("${legal.member.max-members:1000}") int maxMembers,
++                         @Value("${legal.auth.public-signup:false}") boolean publicSignup) {
 +        if (maxMembers < 1 || maxMembers > 1000) {
 +            throw new IllegalArgumentException("Member limit must be between 1 and 1000");
 +        }
@@ -548,10 +747,20 @@ index 0000000..e801da6
 +        this.encoder = encoder;
 +        this.transaction = new TransactionTemplate(manager);
 +        this.maxMembers = maxMembers;
++        this.publicSignup = publicSignup;
 +    }
 +
 +    // Serialize signups through commit so concurrent requests share the same member cap.
 +    public synchronized SignupResponse signup(String username, String rawPassword) {
++        // A small firm's accounts are made by its administrator. Public signup is a lab switch only.
++        if (!publicSignup) {
++            throw new SignupError(HttpStatus.FORBIDDEN, "SIGNUP_DISABLED");
++        }
++        return create(username, rawPassword, MemberRole.USER);
++    }
++
++    /** Administrator path: any role, same name and password rules and the same member cap. */
++    public synchronized SignupResponse create(String username, String rawPassword, MemberRole role) {
 +        if (!USERNAME.matcher(username).matches()) {
 +            throw new SignupError(HttpStatus.BAD_REQUEST, "USERNAME_INVALID");
 +        }
@@ -568,13 +777,30 @@ index 0000000..e801da6
 +            if (members.count() >= maxMembers) {
 +                throw new SignupError(HttpStatus.SERVICE_UNAVAILABLE, "MEMBER_LIMIT");
 +            }
-+            MemberRole role = MemberRole.USER;
 +            members.save(new LegalMember(username, encoder.encode(rawPassword), role, Instant.now()));
 +            return new SignupResponse(username, role.name());
 +        });
 +    }
 +
++    /** Disabling takes effect at once: login is refused and existing tokens stop working. */
++    public void setEnabled(String username, boolean enabled) {
++        transaction.executeWithoutResult(status -> {
++            LegalMember member = members.findForUpdateByUsername(username)
++                    .orElseThrow(() -> new SignupError(HttpStatus.NOT_FOUND, "MEMBER_NOT_FOUND"));
++            member.setEnabled(enabled);
++        });
++    }
++
++    public java.util.List<MemberSummary> list() {
++        return transaction.execute(status -> members.findAll().stream()
++                .map(member -> new MemberSummary(member.getUsername(), member.getRole().name(),
++                        member.isEnabled(), member.getCreatedAt()))
++                .toList());
++    }
++
 +    public record SignupResponse(String username, String role) {}
++
++    public record MemberSummary(String username, String role, boolean enabled, Instant createdAt) {}
 +
 +    static final class SignupError extends RuntimeException {
 +        private final HttpStatus status;
@@ -591,10 +817,10 @@ index 0000000..e801da6
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java b/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java
 new file mode 100644
-index 0000000..ea5acf5
+index 0000000..f3b6680
 --- /dev/null
 +++ b/src/main/java/com/ohgiraffers/handlermethod/member/MemberUserDetailsService.java
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,42 @@
 +package com.ohgiraffers.handlermethod.member;
 +
 +import org.springframework.security.core.userdetails.User;
@@ -628,6 +854,7 @@ index 0000000..ea5acf5
 +                .map(member -> User.withUsername(member.getUsername())
 +                        .password(member.getPasswordHash())
 +                        .roles(member.getRole().name())
++                        .disabled(!member.isEnabled())
 +                        .build())
 +                .orElseGet(() -> demoUsers.loadUserByUsername(username));
 +    }
@@ -682,10 +909,10 @@ index 0000000..847c4f1
 +    public record SignupRequest(@NotBlank String username, @NotBlank String password) {}
 +}
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java b/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
-index 783e2ce..f2d82da 100644
+index 783e2ce..2d86818 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
 +++ b/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
-@@ -1,9 +1,11 @@
+@@ -1,9 +1,12 @@
  package com.ohgiraffers.handlermethod.security;
  
 +import com.ohgiraffers.handlermethod.member.LoginAttemptService;
@@ -694,10 +921,11 @@ index 783e2ce..f2d82da 100644
  import org.springframework.http.ResponseEntity;
  import org.springframework.security.authentication.AuthenticationManager;
 +import org.springframework.security.authentication.BadCredentialsException;
++import org.springframework.security.authentication.DisabledException;
  import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
  import org.springframework.security.core.Authentication;
  import org.springframework.web.bind.annotation.PostMapping;
-@@ -17,20 +19,29 @@ public class AuthController {
+@@ -17,20 +20,32 @@ public class AuthController {
  
      private final AuthenticationManager authenticationManager;
      private final JwtTokenProvider tokenProvider;
@@ -729,11 +957,53 @@ index 783e2ce..f2d82da 100644
 +        } catch (BadCredentialsException error) {
 +            loginAttempts.onFailure(request.username());
 +            throw error;
++        } catch (DisabledException disabled) {
++            // A disabled account answers like a wrong password, so account state cannot be probed.
++            throw new BadCredentialsException("Bad credentials");
 +        }
 +        loginAttempts.onSuccess(authentication.getName());
  
          String role = authentication.getAuthorities().stream()
                  .findFirst()
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/security/JwtAuthenticationFilter.java b/src/main/java/com/ohgiraffers/handlermethod/security/JwtAuthenticationFilter.java
+index c302085..ca2a347 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/security/JwtAuthenticationFilter.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/security/JwtAuthenticationFilter.java
+@@ -14,14 +14,22 @@ import org.springframework.web.filter.OncePerRequestFilter;
+ 
+ import java.io.IOException;
+ import java.util.List;
++import java.util.function.Predicate;
+ 
+ public class JwtAuthenticationFilter extends OncePerRequestFilter {
+ 
+     private static final String PREFIX = "Bearer ";
+     private final JwtTokenProvider tokenProvider;
++    private final Predicate<String> disabledUser;
+ 
+     public JwtAuthenticationFilter(JwtTokenProvider tokenProvider) {
++        this(tokenProvider, username -> false);
++    }
++
++    /** disabledUser is asked on every request, so disabling an account also ends its open tokens. */
++    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider, Predicate<String> disabledUser) {
+         this.tokenProvider = tokenProvider;
++        this.disabledUser = disabledUser;
+     }
+ 
+     @Override
+@@ -43,6 +51,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
+                 Claims claims = tokenProvider.parse(header.substring(PREFIX.length()));
+                 String username = claims.getSubject();
+                 String role = claims.get("role", String.class);
++                if (username == null || disabledUser.test(username)) {
++                    SecurityContextHolder.clearContext();
++                    filterChain.doFilter(request, response);
++                    return;
++                }
+ 
+                 var authentication = UsernamePasswordAuthenticationToken.authenticated(
+                         username,
 diff --git a/src/main/resources/application.properties b/src/main/resources/application.properties
 index 7470e29..0dd3dad 100644
 --- a/src/main/resources/application.properties
@@ -903,7 +1173,7 @@ index 0000000..cd7b212
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/DemoAccountsSwitchTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/DemoAccountsSwitchTest.java
 new file mode 100644
-index 0000000..1d32e6d
+index 0000000..300792a
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/member/DemoAccountsSwitchTest.java
 @@ -0,0 +1,44 @@
@@ -923,7 +1193,7 @@ index 0000000..1d32e6d
 +import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 +import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 +
-+@SpringBootTest(properties = {"legal.demo.accounts-enabled=false", "spring.jpa.show-sql=false",
++@SpringBootTest(properties = {"legal.demo.accounts-enabled=false", "spring.jpa.show-sql=false", "legal.auth.public-signup=true",
 +        "spring.datasource.url=jdbc:h2:mem:demo_accounts_test"})
 +@AutoConfigureMockMvc
 +class DemoAccountsSwitchTest {
@@ -953,7 +1223,7 @@ index 0000000..1d32e6d
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrapTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrapTest.java
 new file mode 100644
-index 0000000..f7f665e
+index 0000000..107b306
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/member/LawyerAccountBootstrapTest.java
 @@ -0,0 +1,53 @@
@@ -999,7 +1269,7 @@ index 0000000..f7f665e
 +
 +    @Test
 +    void existing_member_not_overwritten() {
-+        signup.signup("existing_user", "test-password-1");
++        signup.create("existing_user", "test-password-1", MemberRole.USER);
 +        bootstrap("existing_user", "lawyer-test-password").run(new DefaultApplicationArguments());
 +        LegalMember member = members.findByUsername("existing_user").orElseThrow();
 +        assertThat(member.getRole()).isEqualTo(MemberRole.USER);
@@ -1012,7 +1282,7 @@ index 0000000..f7f665e
 +}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/LoginLockoutTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/LoginLockoutTest.java
 new file mode 100644
-index 0000000..fcef5ae
+index 0000000..f12ebe5
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/member/LoginLockoutTest.java
 @@ -0,0 +1,144 @@
@@ -1042,7 +1312,7 @@ index 0000000..fcef5ae
 +import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 +import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 +
-+@SpringBootTest(properties = "spring.jpa.show-sql=false")
++@SpringBootTest(properties = {"spring.jpa.show-sql=false", "legal.auth.public-signup=true"})
 +@AutoConfigureMockMvc
 +class LoginLockoutTest {
 +    private static final String USERNAME = "lock_test";
@@ -1160,9 +1430,95 @@ index 0000000..fcef5ae
 +        }
 +    }
 +}
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/MemberAdminTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/MemberAdminTest.java
+new file mode 100644
+index 0000000..f39049b
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/member/MemberAdminTest.java
+@@ -0,0 +1,80 @@
++package com.ohgiraffers.handlermethod.member;
++
++import java.util.Map;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.ResultActions;
++import tools.jackson.databind.ObjectMapper;
++
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++/** Decision 4 (2026-12-17): public signup off, the firm administrator makes and disables accounts. */
++@SpringBootTest(properties = {"spring.jpa.show-sql=false", "legal.demo.accounts-enabled=false",
++        "legal.demo.admin-enabled=false", "legal.admin.password=admin-test-password-1"})
++@AutoConfigureMockMvc
++class MemberAdminTest {
++    private static final String PASSWORD = "lawyer-test-password-1";
++
++    @Autowired MockMvc mvc;
++    @Autowired ObjectMapper json;
++    @Autowired LegalMemberRepository members;
++
++    @BeforeEach
++    void keepOnlyAdministrator() {
++        members.findAll().stream().filter(member -> member.getRole() != MemberRole.ADMIN).forEach(members::delete);
++    }
++
++    @Test
++    void public_signup_is_off_by_default() throws Exception {
++        mvc.perform(post("/api/auth/signup").contentType(MediaType.APPLICATION_JSON)
++                        .content(json.writeValueAsBytes(Map.of("username", "walk_in", "password", PASSWORD))))
++                .andExpect(status().isForbidden())
++                .andExpect(jsonPath("$.code").value("SIGNUP_DISABLED"));
++    }
++
++    @Test
++    void administrator_creates_disables_and_enables_a_lawyer() throws Exception {
++        String admin = token("firm_admin", "admin-test-password-1");
++        mvc.perform(post("/api/admin/members").header("Authorization", "Bearer " + admin)
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(json.writeValueAsBytes(Map.of("username", "kim_lawyer", "password", PASSWORD,
++                                "role", "LAWYER"))))
++                .andExpect(status().isCreated())
++                .andExpect(jsonPath("$.role").value("LAWYER"));
++        String lawyer = token("kim_lawyer", PASSWORD);
++        mvc.perform(get("/api/me").header("Authorization", "Bearer " + lawyer)).andExpect(status().isOk());
++
++        // A lawyer cannot manage accounts.
++        mvc.perform(get("/api/admin/members").header("Authorization", "Bearer " + lawyer))
++                .andExpect(status().isForbidden());
++
++        mvc.perform(post("/api/admin/members/kim_lawyer/disable").header("Authorization", "Bearer " + admin))
++                .andExpect(status().isNoContent());
++        // The token issued before the change stops working, and a new login is refused like a bad password.
++        mvc.perform(get("/api/me").header("Authorization", "Bearer " + lawyer)).andExpect(status().isUnauthorized());
++        login("kim_lawyer", PASSWORD).andExpect(status().isUnauthorized());
++
++        mvc.perform(post("/api/admin/members/kim_lawyer/enable").header("Authorization", "Bearer " + admin))
++                .andExpect(status().isNoContent());
++        login("kim_lawyer", PASSWORD).andExpect(status().isOk());
++    }
++
++    private String token(String username, String password) throws Exception {
++        var body = login(username, password).andExpect(status().isOk()).andReturn().getResponse()
++                .getContentAsString();
++        return json.readTree(body).get("accessToken").asString();
++    }
++
++    private ResultActions login(String username, String password) throws Exception {
++        return mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
++                .content(json.writeValueAsBytes(Map.of("username", username, "password", password))));
++    }
++}
 diff --git a/src/test/java/com/ohgiraffers/handlermethod/member/MemberSignupTest.java b/src/test/java/com/ohgiraffers/handlermethod/member/MemberSignupTest.java
 new file mode 100644
-index 0000000..19b95e1
+index 0000000..029a1cb
 --- /dev/null
 +++ b/src/test/java/com/ohgiraffers/handlermethod/member/MemberSignupTest.java
 @@ -0,0 +1,122 @@
@@ -1185,7 +1541,7 @@ index 0000000..19b95e1
 +import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 +import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 +
-+@SpringBootTest(properties = {"legal.member.max-members=2", "spring.jpa.show-sql=false"})
++@SpringBootTest(properties = {"legal.member.max-members=2", "spring.jpa.show-sql=false", "legal.auth.public-signup=true"})
 +@AutoConfigureMockMvc
 +class MemberSignupTest {
 +    private static final String PASSWORD = "test-password-1";

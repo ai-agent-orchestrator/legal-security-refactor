@@ -177,6 +177,38 @@ class StartAppSourceTests(unittest.TestCase):
         self.assertIn("28000", setup)
         self.assertIn("-Dlegal.guidance.timeout-ms=", script)
 
+    @unittest.skipIf(shutil.which("sh") is None or shutil.which("base64") is None, "needs a POSIX shell")
+    def test_web_store_keeps_records_only_with_both_settings(self):
+        source = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+        match = re.search(r"(?ms)<<'WEB_STORE' /opt/legal/web-store\n(.*?)^WEB_STORE$", source)
+        self.assertIsNotNone(match, "Dockerfile must contain the web-store heredoc")
+        for launcher in ("START_APP", "START_WEB"):
+            body = re.search(rf"(?ms)<<'{launcher}' .*?\n(.*?)^{launcher}$", source).group(1)
+            with self.subTest(launcher=launcher):
+                self.assertIn(". /opt/legal/web-store", body)
+                self.assertIn('JWT_SECRET="$web_jwt_secret"', body)
+                self.assertIn('${web_db_url:+"-Dspring.datasource.url=$web_db_url"}', body)
+        probe = match.group(1) + '\nprintf "%s|%s" "$web_db_url" "${#web_jwt_secret}"\n'
+        base = {key: value for key, value in os.environ.items()
+                if key not in ("LEGAL_DB_PATH", "LEGAL_JWT_SECRET")}
+
+        def run(**extra):
+            return subprocess.run([shutil.which("sh"), "-eu"], input=probe.encode("utf-8"),
+                                  env=base | extra, capture_output=True, timeout=5)
+
+        demo = run()
+        self.assertEqual(demo.returncode, 0, demo.stderr)
+        self.assertTrue(demo.stdout.decode().startswith("|"))
+        self.assertIn(b"WARNING demo mode", demo.stderr)
+        kept = run(LEGAL_DB_PATH="/data/legal", LEGAL_JWT_SECRET="QUJD" * 11)
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertTrue(kept.stdout.decode().startswith("jdbc:h2:file:/data/legal;"))
+        self.assertNotIn(b"WARNING", kept.stderr)
+        for bad in ({"LEGAL_JWT_SECRET": "c2hvcnQ="}, {"LEGAL_DB_PATH": "relative/db"},
+                    {"LEGAL_DB_PATH": "/data/a;INIT=RUNSCRIPT FROM 'x'"}):
+            with self.subTest(bad=bad):
+                self.assertEqual(run(**bad).returncode, 2)
+
 
 def load_tests(loader, tests, pattern):
     # fastapi-test copies only policy.yaml and this module, before legal-app

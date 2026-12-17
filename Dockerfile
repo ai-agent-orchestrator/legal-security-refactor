@@ -75,6 +75,35 @@ COPY --from=eclipse-temurin:21-jre-noble@sha256:986250d3f2e600c4dd7864f330e3f54a
 COPY --from=spring-build /build/legal-web.jar /opt/legal/legal-web.jar
 COPY --from=fastapi-build /opt/legal/ /opt/legal/
 COPY --from=fastapi-test /tmp/upstream-tests.passed /opt/legal/upstream-tests.passed
+COPY --chmod=0444 <<'WEB_STORE' /opt/legal/web-store
+# Sourced by start-app and start-web. A database file and a signing key from the box environment
+# keep records and sign-ins across restarts; without them the box runs in demo mode.
+web_jwt_secret=
+web_db_url=
+if [ -n "${LEGAL_JWT_SECRET:-}" ]; then
+    key_bytes=$(printf %s "$LEGAL_JWT_SECRET" | base64 -d 2>/dev/null | wc -c) || key_bytes=0
+    if [ "$key_bytes" -lt 32 ]; then
+        echo "LEGAL_JWT_SECRET must be base64 of at least 32 bytes" >&2
+        exit 2
+    fi
+    web_jwt_secret=$LEGAL_JWT_SECRET
+else
+    web_jwt_secret=$(head -c 32 /dev/urandom | base64)
+    echo "WARNING demo mode: LEGAL_JWT_SECRET is not set, so sign-ins end on restart" >&2
+fi
+if [ -n "${LEGAL_DB_PATH:-}" ]; then
+    case "$LEGAL_DB_PATH" in
+        /*) ;;
+        *) echo "LEGAL_DB_PATH must be an absolute path on a mounted volume" >&2; exit 2;;
+    esac
+    case "$LEGAL_DB_PATH" in
+        *[!A-Za-z0-9/_.-]*) echo "LEGAL_DB_PATH may use letters, digits, / _ . - only" >&2; exit 2;;
+    esac
+    web_db_url="jdbc:h2:file:$LEGAL_DB_PATH;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE"
+else
+    echo "WARNING demo mode: LEGAL_DB_PATH is not set, so records are deleted on restart" >&2
+fi
+WEB_STORE
 COPY --chmod=0555 <<'START_APP' /opt/legal/start-app
 #!/bin/sh
 set -eu
@@ -103,11 +132,13 @@ fi
 cd /opt/legal/intake
 /opt/legal/venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
 intake=$!
-# Disable the upstream demo accounts and use a fresh signing key for each run.
+# Disable the upstream demo accounts. The signing key and database come from web-store.
 # Spring's own AI paths (direct LLM, NeMo client) point at a closed port, so the only AI route is
 # the loopback call to FastAPI from the receipt page.
-JWT_SECRET="$(head -c 32 /dev/urandom | base64)" /opt/java/openjdk/bin/java \
+. /opt/legal/web-store
+JWT_SECRET="$web_jwt_secret" /opt/java/openjdk/bin/java \
     -Djava.io.tmpdir=/tmp -Dserver.address=127.0.0.1 -Dserver.port=8080 \
+    ${web_db_url:+"-Dspring.datasource.url=$web_db_url"} ${web_db_url:+-Dspring.jpa.hibernate.ddl-auto=update} \
     -Dlegal.demo.admin-enabled=false -Dlegal.demo.accounts-enabled=false \
     -Dspring.h2.console.enabled=false -Dspring.jpa.show-sql=false \
     -Dmanagement.endpoints.web.exposure.include=health \
@@ -133,8 +164,10 @@ if [ "$#" -gt 0 ] || [ -z "${LEGAL_AI_URL:-}" ] || [ -z "${LEGAL_SPLIT_BRIDGE_TO
 fi
 export HOME=/tmp
 cd /opt/legal
-JWT_SECRET="$(head -c 32 /dev/urandom | base64)" exec /opt/java/openjdk/bin/java \
+. /opt/legal/web-store
+JWT_SECRET="$web_jwt_secret" exec /opt/java/openjdk/bin/java \
     -Djava.io.tmpdir=/tmp -Dserver.address=127.0.0.1 -Dserver.port=8080 \
+    ${web_db_url:+"-Dspring.datasource.url=$web_db_url"} ${web_db_url:+-Dspring.jpa.hibernate.ddl-auto=update} \
     -Dlegal.demo.admin-enabled=false -Dlegal.demo.accounts-enabled=false \
     -Dspring.h2.console.enabled=false -Dspring.jpa.show-sql=false \
     -Dmanagement.endpoints.web.exposure.include=health \

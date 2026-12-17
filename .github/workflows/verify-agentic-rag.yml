@@ -23,8 +23,12 @@ jobs:
         run: |
           # The same limits the OpenShell policy sets: no network, read-only files except /tmp,
           # no extra privileges, and the CPU and memory caps used at sandbox creation.
+          admin_password="$(openssl rand -hex 16)"
+          echo "::add-mask::$admin_password"
+          echo "CI_ADMIN_PASSWORD=$admin_password" >> "$GITHUB_ENV"
           docker run -d --name legal --network none --read-only --tmpfs /tmp:rw,mode=1777,size=512m \
             --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 2g \
+            --env LEGAL_ADMIN_PASSWORD="$admin_password" \
             --entrypoint /opt/legal/start-app homework-legal-app:submission
           check='import urllib.request as u; [u.urlopen(f"http://127.0.0.1:{p}", timeout=3) for p in ("8080/api/legal/procedures", "8000/health")]'
           for attempt in $(seq 60); do
@@ -76,7 +80,7 @@ jobs:
           PY
       - name: Browser path through Spring to FastAPI (login, receipt guidance, block)
         run: |
-          docker exec -i -e CI_SIGNUP_PASSWORD="$(openssl rand -hex 8)" legal /opt/legal/venv/bin/python - <<'PY'
+          docker exec -i -e CI_SIGNUP_PASSWORD="$(openssl rand -hex 8)" -e CI_ADMIN_PASSWORD legal /opt/legal/venv/bin/python - <<'PY'
           import json, os, urllib.error, urllib.request
           base = "http://127.0.0.1:8080"
           def call(path, body=None, token=None):
@@ -96,6 +100,10 @@ jobs:
               assert status == 401, f"demo {username} account still signs in: {status}"
           credentials = {"username": "ci_user", "password": os.environ["CI_SIGNUP_PASSWORD"]}
           status, _ = call("/api/auth/signup", credentials)
+          assert status == 403, f"public signup is open: {status}"
+          status, admin = call("/api/auth/login", {"username": "firm_admin", "password": os.environ["CI_ADMIN_PASSWORD"]})
+          assert status == 200, status
+          status, _ = call("/api/admin/members", dict(credentials, role="USER"), admin["accessToken"])
           assert status == 201, status
           status, login = call("/api/auth/login", credentials)
           assert status == 200, status

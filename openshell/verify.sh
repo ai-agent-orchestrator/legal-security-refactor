@@ -71,9 +71,13 @@ check port_8000_free port_closed 8000
 
 docker compose --profile image-build build || { echo "FAIL image_build"; exit 1; }
 CREATED=1
+# Public signup is off, so a throwaway administrator password lets the check create its own user.
+VERIFY_ADMIN_PASSWORD=$(openssl rand -hex 16) || exit 2
+export VERIFY_ADMIN_PASSWORD
 openshell sandbox create --name "$NAME" --from homework-legal-app:submission \
     --policy openshell/policy.yaml --cpu 2 --memory 2Gi --no-auto-providers --detach --no-tty \
-    -- /bin/sh -c 'umask 077; exec /opt/legal/start-app >/tmp/legal-verify.log 2>&1' || { echo "FAIL sandbox_create"; exit 1; }
+    -- /bin/sh -c "umask 077; LEGAL_ADMIN_PASSWORD=$VERIFY_ADMIN_PASSWORD exec /opt/legal/start-app >/tmp/legal-verify.log 2>&1" \
+    || { echo "FAIL sandbox_create"; exit 1; }
 openshell forward start 127.0.0.1:8080 "$NAME" -d || { echo "FAIL forward_8080"; exit 1; }
 FORWARDED=1
 attempt=0
@@ -121,7 +125,8 @@ def call(path, body, token=None):
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.status, json.load(response)
 credentials = {"username": "verify_user", "password": os.environ["VERIFY_PASSWORD"]}
-status, _ = call("/api/auth/signup", credentials)
+admin = call("/api/auth/login", {"username": "firm_admin", "password": os.environ["VERIFY_ADMIN_PASSWORD"]})[1]
+status, _ = call("/api/admin/members", dict(credentials, role="USER"), admin["accessToken"])
 assert status == 201, status
 token = call("/api/auth/login", credentials)[1]["accessToken"]
 guided = call("/api/legal-intake/minimal", {"caseType": "CIVIL", "coreFact": "전세 보증금 문의"}, token)[1]
@@ -131,7 +136,7 @@ blocked = call("/api/legal-intake/minimal",
 assert blocked["clientGuideMessage"] == "보안 정책상 처리할 수 없는 요청입니다.", blocked
 PY
 }
-check signup_login_guidance_block browser_path
+check admin_user_login_guidance_block browser_path
 
 audit_chain() {
     # The gateway log stream contains supervisor events. Save the workload stream inside
