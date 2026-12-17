@@ -171,3 +171,7 @@ description: Run ONLY when the user types /security. security-audit-skill 기준
 - 확인 대기는 로컬 확인 방법과 배포 확인 질문을 한 줄씩
 - 끝에 "범위 밖" 줄을 반드시 넣는다 (나머지가 안전하다는 뜻이 아님)
 ```
+
+## 판 기록
+
+- v1 · 2026-12-16 · 첫 판 (`codex/agentic-rag` e52df34와 같은 내용)
