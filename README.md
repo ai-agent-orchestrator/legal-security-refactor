@@ -54,7 +54,7 @@ A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습�
 | 7 | 공부자료 | [AI 보안 스터디 가이드](docs/SECURITY_STUDY_GUIDE.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_STUDY_GUIDE.md) | 2026-12-16 | 강사 시점 공부 노트. 재설계 보안 흐름도(간단한 한 장, 전체, 부분 확대), 리팩토링 이유와 방법 요약표, 항목별 자세한 설명 |
 | 8 | 개발 환경 점검 | [로컬 구동 검증](docs/LOCAL_ENVIRONMENT_CHECK.md) | v2 | 2026-12-17 | night/legal-1217을 Windows에서 Docker 없이 FastAPI·Spring·화면까지 띄워 확인. 자동 시험 결과, 미확인 항목, 실행 명령 |
 | 9 | 진행 현황 | [남은 작업 현황](docs/REMAINING_WORK.md) | v2 | 2026-12-17 | A안 완료 항목과 OpenShell 실측 등 남은 검증 작업 |
-| 10 | 개발환경설정 | [환경설정.md](docs/환경설정.md) | v1 | 2026-12-17 | Windows PowerShell에서 Docker 없이 FastAPI·Spring Boot·React를 실행하는 데 필요한 도구, 로컬 접속 주소, 실행 명령 |
+| 10 | 초기 환경 셋업 | [초기환경셋업.md](docs/초기환경셋업.md) | v2 | 2026-12-17 | Windows PowerShell에서 WSL 2·Ubuntu 설치, Docker Desktop 다운로드 및 연동, NVIDIA NemoClaw 설치, OpenShell과 A+B안 평가 환경 확인 |
 <!-- docs:end -->
 
 <img width="1672" height="941" alt="legal-intake-system-concept" src="https://github.com/user-attachments/assets/3e350db7-088e-4c09-8f66-a504c6b38880" />
