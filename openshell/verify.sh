@@ -11,13 +11,25 @@ NAME="legal-verify-$$"
 WORK=$(mktemp -d) || exit 2
 FAILED=0
 CREATED=0
+FORWARDED=0
 
 cleanup() {
+    status=$?
+    trap - EXIT
+    if [ "$FORWARDED" = 1 ]; then
+        check forward_stopped openshell forward stop 8080 "$NAME"
+    fi
     if [ "$CREATED" = 1 ]; then
-        openshell forward stop 8080 "$NAME" >/dev/null 2>&1
-        openshell sandbox delete "$NAME" >/dev/null 2>&1 || echo "FAIL sandbox_deleted ($NAME remains)"
+        check sandbox_deleted openshell sandbox delete "$NAME"
+    fi
+    if [ "$FORWARDED" = 1 ]; then
+        check port_8080_closed port_closed 8080
     fi
     rm -rf "$WORK"
+    if [ "$status" -eq 0 ]; then
+        status=$FAILED
+    fi
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -36,15 +48,34 @@ check() {
 inside() { openshell sandbox exec -n "$NAME" -- "$@"; }
 python_inside() { inside /opt/legal/venv/bin/python -c "$1"; }
 
+port_closed() {
+    python3 - "$1" <<'PY'
+import socket
+import sys
+
+port = int(sys.argv[1])
+try:
+    with socket.create_connection(("127.0.0.1", port), timeout=3):
+        raise SystemExit(f"TCP port {port} is reachable")
+except ConnectionRefusedError:
+    pass
+PY
+}
+
 for tool in docker openshell curl python3 openssl; do
     command -v "$tool" >/dev/null 2>&1 || { echo "FAIL missing_tool $tool"; exit 2; }
 done
+check port_8080_free port_closed 8080
+check port_8000_free port_closed 8000
+[ "$FAILED" -eq 0 ] || exit 1
+
 docker compose --profile image-build build || { echo "FAIL image_build"; exit 1; }
 CREATED=1
 openshell sandbox create --name "$NAME" --from homework-legal-app:submission \
     --policy openshell/policy.yaml --cpu 2 --memory 2Gi --no-auto-providers --detach --no-tty \
-    -- /opt/legal/start-app || { echo "FAIL sandbox_create"; exit 1; }
+    -- /bin/sh -c 'umask 077; exec /opt/legal/start-app >/tmp/legal-verify.log 2>&1' || { echo "FAIL sandbox_create"; exit 1; }
 openshell forward start 127.0.0.1:8080 "$NAME" -d || { echo "FAIL forward_8080"; exit 1; }
+FORWARDED=1
 attempt=0
 until curl -fsS -m 3 http://127.0.0.1:8080/api/legal/procedures >/dev/null 2>&1; do
     attempt=$((attempt + 1))
@@ -59,7 +90,7 @@ same_policy() {
         diff "$WORK/base.yaml" "$WORK/full.yaml"
 }
 check no_added_policy_rules same_policy
-check port_8000_not_forwarded sh -c '! curl -sS -m 3 http://127.0.0.1:8000/health'
+check port_8000_not_forwarded port_closed 8000
 check app_files_read_only python_inside '
 try:
     open("/opt/legal/verify-probe", "w").close()
@@ -103,9 +134,10 @@ PY
 check signup_login_guidance_block browser_path
 
 audit_chain() {
-    openshell logs "$NAME" -n 1000 >"$WORK/box.log" &&
-        sed -n 's/^[^{]*\({.*"hash".*}\)[^}]*$/\1/p' "$WORK/box.log" >"$WORK/audit.log" &&
-        [ -s "$WORK/audit.log" ] &&
+    # The gateway log stream contains supervisor events. Save the workload stream inside
+    # the disposable sandbox so the application audit chain can be checked in order.
+    inside /bin/cat /tmp/legal-verify.log >"$WORK/audit.log" &&
+        grep -Eq '^[{].*"event":"security"' "$WORK/audit.log" &&
         python3 integrations/verify_audit_chain.py <"$WORK/audit.log"
 }
 check audit_chain audit_chain
