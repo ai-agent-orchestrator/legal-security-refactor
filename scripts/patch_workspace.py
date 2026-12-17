@@ -30,6 +30,9 @@ PROJECTS = (
         "6c0be1a36fe94fe52cadfbe8043020173624253a",
         "spring_guidance.patch",
         "backend/guardrail-ready-policy-checker",
+        overlays=(
+            ("pii_patterns.json", "backend/guardrail-ready-policy-checker/src/main/resources/pii_patterns.json"),
+        ),
     ),
     Project(
         "fastapi",

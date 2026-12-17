@@ -1148,6 +1148,158 @@ index 263fc05..bba819f 100644
      java.util.Optional<LegalIntake> findByOwnerUsernameAndIdempotencyKey(String ownerUsername, String idempotencyKey);
  
      @Query("select i.caseType as bucket, count(i) as total from LegalIntake i group by i.caseType order by i.caseType")
+diff --git a/src/main/java/com/ohgiraffers/handlermethod/riskengine/PrivacyOutputGuardService.java b/src/main/java/com/ohgiraffers/handlermethod/riskengine/PrivacyOutputGuardService.java
+index f477f3d..7bb155e 100644
+--- a/src/main/java/com/ohgiraffers/handlermethod/riskengine/PrivacyOutputGuardService.java
++++ b/src/main/java/com/ohgiraffers/handlermethod/riskengine/PrivacyOutputGuardService.java
+@@ -1,8 +1,14 @@
+ package com.ohgiraffers.handlermethod.riskengine;
+ 
++import tools.jackson.databind.JsonNode;
++import tools.jackson.databind.ObjectMapper;
+ import org.springframework.stereotype.Service;
+ 
++import java.io.IOException;
++import java.io.InputStream;
++import java.text.Normalizer;
+ import java.util.ArrayList;
++import java.util.Comparator;
+ import java.util.LinkedHashSet;
+ import java.util.List;
+ import java.util.Set;
+@@ -23,19 +29,33 @@ public class PrivacyOutputGuardService {
+     private static final Pattern ACCOUNT_NUMBER =
+             Pattern.compile("\\b(\\d{2,6})-(\\d{2,6})-(\\d{3,12})\\b");
+ 
++    /** Rule types that keep the older partial reveal on this side (for example 010-1***-****). */
++    private static final Set<String> PARTIAL_REVEAL_TYPES = Set.of("ID_NUMBER", "EMAIL", "CARD", "PHONE", "ACCOUNT");
++
++    /** The rule set the AI box uses too (integrations/pii_patterns.json); a test checks both sides against its samples. */
++    private static final List<SharedRule> SHARED_RULES = loadSharedRules();
++
++    public static String sharedMaskingVersion() {
++        return SharedRules.version;
++    }
++
+     public PrivacyOutputGuardResult mask(String content) {
+         if (content == null || content.isBlank()) {
+             return new PrivacyOutputGuardResult(content, false, List.of());
+         }
+ 
+         Set<String> piiTypes = new LinkedHashSet<>();
+-        String masked = content;
++        // First the shared rules that have no partial-reveal form here (names, addresses, licences,
++        // labelled or bank accounts), then the older partial rules, then every shared rule again so
++        // a shape the older rules miss (an undashed resident number, +82 phones) is still masked.
++        String masked = applyShared(content, true, piiTypes);
+ 
+         masked = replace(masked, RESIDENT_REGISTRATION_NUMBER, "$1-*******", "RRN", piiTypes);
+         masked = replace(masked, PHONE_NUMBER, "$1-$2***-****", "PHONE", piiTypes);
+         masked = replace(masked, CARD_NUMBER, "$1-****-****-****", "CARD", piiTypes);
+         masked = replaceEmail(masked, piiTypes);
+         masked = replaceAccountNumber(masked, piiTypes);
++        masked = applyShared(masked, false, piiTypes);
+ 
+         return new PrivacyOutputGuardResult(masked, !piiTypes.isEmpty(), new ArrayList<>(piiTypes));
+     }
+@@ -96,4 +116,97 @@ public class PrivacyOutputGuardService {
+         }
+         return buffer.toString();
+     }
++
++    private record SharedRule(String name, Pattern pattern) {
++    }
++
++    private record Span(int start, int end, String name) {
++    }
++
++    private static final class SharedRules {
++        private static String version = "";
++    }
++
++    private static List<SharedRule> loadSharedRules() {
++        try (InputStream input = PrivacyOutputGuardService.class.getResourceAsStream("/pii_patterns.json")) {
++            if (input == null) {
++                throw new IllegalStateException("pii_patterns.json is missing from the classpath");
++            }
++            JsonNode root = new ObjectMapper().readTree(input);
++            SharedRules.version = root.path("version").asString();
++            List<SharedRule> rules = new ArrayList<>();
++            for (JsonNode rule : root.path("rules")) {
++                // The file is written for Python; Java spells a named group (?<name>.
++                String regex = rule.path("pattern").asString().replace("(?P<", "(?<");
++                int flags = rule.path("ignoreCase").asBoolean() ? Pattern.CASE_INSENSITIVE : 0;
++                rules.add(new SharedRule(rule.path("name").asString(), Pattern.compile(regex, flags)));
++            }
++            if (rules.isEmpty()) {
++                throw new IllegalStateException("pii_patterns.json has no rules");
++            }
++            return List.copyOf(rules);
++        } catch (IOException exception) {
++            throw new IllegalStateException("pii_patterns.json could not be read", exception);
++        }
++    }
++
++    /**
++     * Masks with the shared rules on an NFKC view of the text (as the AI box does) and replaces
++     * the matching spans of the original text with [TYPE]. In the first pass only rules without
++     * a partial-reveal form here, or matches of a labelled value, are taken.
++     */
++    private String applyShared(String text, boolean firstPass, Set<String> piiTypes) {
++        StringBuilder view = new StringBuilder();
++        List<Integer> starts = new ArrayList<>();
++        List<Integer> ends = new ArrayList<>();
++        for (int offset = 0; offset < text.length(); ) {
++            int codePoint = text.codePointAt(offset);
++            int next = offset + Character.charCount(codePoint);
++            String normalized = Normalizer.normalize(new String(Character.toChars(codePoint)), Normalizer.Form.NFKC);
++            for (int index = 0; index < normalized.length(); index++) {
++                char character = normalized.charAt(index);
++                if (Character.getType(character) == Character.FORMAT) {
++                    continue;
++                }
++                view.append(character);
++                starts.add(offset);
++                ends.add(next);
++            }
++            offset = next;
++        }
++        List<Span> spans = new ArrayList<>();
++        for (SharedRule rule : SHARED_RULES) {
++            Matcher matcher = rule.pattern().matcher(view);
++            boolean hasValue = rule.pattern().pattern().contains("(?<value>");
++            while (matcher.find()) {
++                boolean labelled = hasValue && matcher.start("value") >= 0;
++                if (firstPass && PARTIAL_REVEAL_TYPES.contains(rule.name()) && !labelled) {
++                    continue;
++                }
++                if (!firstPass && matcher.group().indexOf('*') >= 0) {
++                    continue; // already partly masked by the older rule, for example h***@example.com
++                }
++                int from = labelled ? matcher.start("value") : matcher.start();
++                int to = labelled ? matcher.end("value") : matcher.end();
++                if (from == to) {
++                    continue;
++                }
++                int start = starts.get(from);
++                int end = ends.get(to - 1);
++                if (spans.stream().noneMatch(span -> start < span.end() && end > span.start())) {
++                    spans.add(new Span(start, end, rule.name()));
++                }
++            }
++        }
++        if (spans.isEmpty()) {
++            return text;
++        }
++        spans.sort(Comparator.comparingInt(Span::start).reversed());
++        StringBuilder masked = new StringBuilder(text);
++        for (Span span : spans) {
++            masked.replace(span.start(), span.end(), "[" + span.name() + "]");
++            piiTypes.add("ID_NUMBER".equals(span.name()) ? "RRN" : span.name());
++        }
++        return masked.toString();
++    }
+ }
 diff --git a/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java b/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
 index 783e2ce..2d86818 100644
 --- a/src/main/java/com/ohgiraffers/handlermethod/security/AuthController.java
@@ -2247,5 +2399,72 @@ index 0000000..029a1cb
 +    private ResultActions request(String path, Map<String, String> body) throws Exception {
 +        return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
 +                .content(json.writeValueAsBytes(body)));
++    }
++}
+diff --git a/src/test/java/com/ohgiraffers/handlermethod/riskengine/PrivacyOutputGuardServiceTest.java b/src/test/java/com/ohgiraffers/handlermethod/riskengine/PrivacyOutputGuardServiceTest.java
+new file mode 100644
+index 0000000..a8d63b0
+--- /dev/null
++++ b/src/test/java/com/ohgiraffers/handlermethod/riskengine/PrivacyOutputGuardServiceTest.java
+@@ -0,0 +1,61 @@
++package com.ohgiraffers.handlermethod.riskengine;
++
++import tools.jackson.databind.JsonNode;
++import tools.jackson.databind.ObjectMapper;
++import org.junit.jupiter.api.Test;
++
++import java.io.InputStream;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++import java.util.TreeSet;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class PrivacyOutputGuardServiceTest {
++
++    private final PrivacyOutputGuardService guard = new PrivacyOutputGuardService();
++
++    @Test
++    void sharedSamplesGiveTheSameTypesAsTheAiBox() throws Exception {
++        JsonNode shared;
++        try (InputStream input = getClass().getResourceAsStream("/pii_patterns.json")) {
++            shared = new ObjectMapper().readTree(input);
++        }
++        assertThat(PrivacyOutputGuardService.sharedMaskingVersion()).isEqualTo(shared.path("version").asString());
++        List<String> failures = new ArrayList<>();
++        for (JsonNode sample : shared.path("samples")) {
++            String text = sample.path("text").asString();
++            Set<String> expected = new TreeSet<>();
++            sample.path("types").forEach(type -> expected.add("ID_NUMBER".equals(type.asString()) ? "RRN" : type.asString()));
++            PrivacyOutputGuardResult result = guard.mask(text);
++            Set<String> actual = new TreeSet<>(result.piiTypes());
++            if (!expected.equals(actual) || (expected.isEmpty() != text.equals(result.content()))) {
++                failures.add(text + " -> " + result.content() + " " + actual);
++            }
++        }
++        assertThat(failures).isEmpty();
++    }
++
++    @Test
++    void newTypesAreReplacedWholeAndOlderTypesKeepTheirPartialReveal() {
++        PrivacyOutputGuardResult result = guard.mask(
++                "임대인 김철수가 국민은행 123-456-789012로 받았고 역삼동 123-45번지, 연락처 010-1234-5678");
++        assertThat(result.content()).isEqualTo(
++                "임대인 [NAME]가 국민은행 [ACCOUNT]로 받았고 [ADDRESS], 연락처 010-1***-****");
++        assertThat(result.piiTypes()).containsExactlyInAnyOrder("NAME", "ACCOUNT", "ADDRESS", "PHONE");
++    }
++
++    @Test
++    void shapesTheOlderRulesMissAreStillMasked() {
++        PrivacyOutputGuardResult result = guard.mask("주민번호 9001011234567, 전화 +82 10 1234 5678, 메일 h@example.com");
++        assertThat(result.content()).isEqualTo("주민번호 [ID_NUMBER], 전화 [PHONE], 메일 h***@example.com");
++        assertThat(result.piiTypes()).contains("RRN", "PHONE", "EMAIL");
++    }
++
++    @Test
++    void licenceAndBusinessNumbersAreNotTakenForAccounts() {
++        assertThat(guard.mask("면허 11-12-345678-90, 사업자 123-45-67890").content())
++                .isEqualTo("면허 [LICENSE], 사업자 [BUSINESS]");
 +    }
 +}

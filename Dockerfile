@@ -17,6 +17,7 @@ RUN apt-get update && \
     patch --batch --forward --fuzz=0 -p1 < /tmp/spring_guidance.patch
 # Serve React from the existing Spring origin so the browser and APIs share port 8080.
 COPY --from=react-build /build/react/dist/ ./src/main/resources/static/
+COPY integrations/pii_patterns.json ./src/main/resources/pii_patterns.json
 # Maven Central sometimes answers 429 to shared CI runners, so the build gets up to three tries.
 RUN ok=0; for try in 1 2 3; do \
         sh ./gradlew --no-daemon build && ok=1 && break; \
@@ -40,7 +41,7 @@ COPY --from=fastapi_source /fixtures/rag/guides/ ./fixtures/rag/guides/
 COPY integrations/legal_rag.py ./app/services/legal_rag.py
 COPY integrations/reference_policy.py ./app/security/reference_policy.py
 COPY integrations/legal_ontology.json ./fixtures/rag/ontology.json
-COPY integrations/legal_rag.patch integrations/test_*.py integrations/verify_audit_chain.py /tmp/legal-rag/
+COPY integrations/legal_rag.patch integrations/test_*.py integrations/verify_audit_chain.py integrations/pii_patterns.json /tmp/legal-rag/
 RUN apt-get update && \
     apt-get install -y --no-install-recommends patch && \
     rm -rf /var/lib/apt/lists/* && \
