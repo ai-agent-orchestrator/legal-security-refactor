@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import asyncio
 import os
+import sys
 import unittest
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -197,3 +198,45 @@ class RedisAdmissionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.clients[1].zcard(first._keys[0]), 0)
         async with second.lease():
             self.assertEqual(second.active, 1)
+
+
+# Spawn whole interpreters so an in-process semaphore cannot satisfy this check.
+_ADMISSION_WORKER = "\nimport asyncio\nimport os\nimport sys\nfrom urllib.parse import urlsplit\nfrom redis.asyncio import Redis\nfrom app.security.redis_admission import RedisAdmissionManager\n\nasync def run():\n    namespace = sys.argv[1]\n    url = urlsplit(os.environ[\"REDIS_TEST_URL\"])._replace(path=\"/15\").geturl()\n    async with Redis.from_url(url, socket_timeout=0.25) as client:\n        manager = RedisAdmissionManager(client, 4, 8, 4, 1, namespace=namespace)\n        await client.incr(namespace + \":ready\")\n        async with asyncio.timeout(5):\n            while not await client.exists(namespace + \":go\"):\n                await asyncio.sleep(0.01)\n\n        async def request():\n            async with manager.lease():\n                await client.eval(\n                    \"local n = redis.call('INCR', KEYS[1]); \"\n                    \"local max = tonumber(redis.call('GET', KEYS[2]) or '0'); \"\n                    \"if n > max then redis.call('SET', KEYS[2], n) end; return n\",\n                    2, namespace + \":executing\", namespace + \":peak\",\n                )\n                try:\n                    await asyncio.sleep(0.18)\n                finally:\n                    await client.decr(namespace + \":executing\")\n                await client.incr(namespace + \":done\")\n\n        await asyncio.gather(*(request() for _ in range(6)))\n\nasyncio.run(run())\n"
+
+
+class RedisCrossProcessAdmissionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_two_processes_share_the_same_generation_limit(self):
+        from redis.asyncio import Redis
+
+        namespace = "legal:test:process:" + uuid4().hex
+        url = urlsplit(TEST_URL)._replace(path="/15").geturl()
+        children = []
+        async with Redis.from_url(url, socket_timeout=0.25) as client:
+            try:
+                for _ in range(2):
+                    children.append(await asyncio.create_subprocess_exec(
+                        sys.executable, "-c", _ADMISSION_WORKER, namespace,
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    ))
+                async with asyncio.timeout(8):
+                    while int(await client.get(namespace + ":ready") or 0) != 2:
+                        await asyncio.sleep(0.02)
+                await client.set(namespace + ":go", "1")
+                results = await asyncio.wait_for(
+                    asyncio.gather(*(child.communicate() for child in children)), 15,
+                )
+                for child, (_, errors) in zip(children, results, strict=True):
+                    self.assertEqual(child.returncode, 0, errors.decode("utf-8", errors="replace"))
+                self.assertEqual(int(await client.get(namespace + ":done")), 12)
+                self.assertEqual(int(await client.get(namespace + ":peak")), 4)
+                self.assertEqual(int(await client.get(namespace + ":executing")), 0)
+                self.assertEqual(await client.zcard(namespace + ":active"), 0)
+                self.assertEqual(await client.zcard(namespace + ":waiting"), 0)
+            finally:
+                for child in children:
+                    if child.returncode is None:
+                        child.kill()
+                        await child.wait()
+                keys = [name async for name in client.scan_iter(match=namespace + ":*")]
+                if keys:
+                    await client.delete(*keys)
