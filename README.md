@@ -1,67 +1,71 @@
-## A안과 A+B안 · security-audit 비교 평가표
+[한국어](README.ko.md) · **English**
 
-A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습니다. 실제 OpenShell 운영 환경과 실제 모델의 성능은 실측 대기입니다.
+## Plan A vs. Plan A+B · security-audit comparison
 
-### 리팩터 결과 정리표
+Plan A was verified with synthetic regression tests; Plan A+B with engine-integration CI. Performance in a real OpenShell production environment and with a real model is still pending measurement.
 
-| 검수 항목 | 리팩터 전 | A안 · 리팩터 + NemoClaw |
+### Refactor results
+
+| Check item | Before refactor | Plan A · refactor + NemoClaw |
 |---|---|---|
-| 접근·사건 격리 | FastAPI 8000이 호스트에 노출 | 8000 내부 전용 · 타 사용자 사건 **404** |
-| Spring→FastAPI | 화면과 AI 안내 연결 단절 | 로그인→안내→차단 **CI 통과** |
-| 문서·인용 | 검색 결과 전체를 출처로 표시 | 실제 인용만 표시 · 근거 없는 인용 차단 |
-| 입력·출력 | 입력 오탐 **11/40**, 공격 누락 **12/30**, 출력 오탐 **4/4** | 같은 합성 세트에서 각각 **0/40**, **0/30**, **0/4** |
-| 실행 경계 | 두 박스 연결 실패 · 하드닝 설정 누락 | 한 박스·송신 차단 정책 · Docker 격리 확인 |
+| Access and case isolation | FastAPI port 8000 exposed on the host | 8000 internal only · another user's case returns **404** |
+| Spring → FastAPI | Screen and AI guidance disconnected | Login → guidance → block **passes CI** |
+| Documents and citations | Every search result shown as a source | Only actually cited sources shown · citations without evidence blocked |
+| Input / output | Input false positives **11/40**, attack misses **12/30**, output false positives **4/4** | Same synthetic sets: **0/40**, **0/30**, **0/4** |
+| Execution boundary | Two boxes failed to connect · hardening settings missing | One box with an egress-blocking policy · Docker isolation confirmed |
 
-### A안 vs A+B안 상용 엔진
+### Plan A vs. Plan A+B commercial engine
 
-서버 전체의 최대 동시 접속 수와 실제 모델 처리량은 별도 실측 항목입니다.
+Maximum concurrent users for the whole server and real-model throughput are separate measurement items.
 
-| 평가 항목 | A안 | A+B안 · 상용 엔진 |
+| Criterion | Plan A | Plan A+B · commercial engine |
 |---|---|---|
-| 모델 호출 슬롯 설정 | 동시 **2건** | 공유 Redis 사용 시 합산 **4건** · 독립 프로세스 2개의 합성 시험 요청 **12건 모두 완료** |
-| 예산 통제 | 호출 전 예약·정산 | 전체·사용자별 일 한도와 한국시간 자정 초기화 검증 |
-| 입력 보안 | 강·약 규칙과 개인정보 마스킹 | 계좌·카드·도로명 마스킹 확대, 약한 신호만 보조 분류 |
-| 모델 연동 | 모의 모델로 안내 경로 검증 | 마스킹 처리와 모의 HTTP 호출 **CI 통과** |
-| 감사 증적 | 요청 원문을 제외한 JSON 로그 | 해시 체인 무결성 검증, 운영 지표 집계 |
+| Model-call slot setting | **2** concurrent | **4** combined with shared Redis · all **12** synthetic requests from 2 independent processes completed |
+| Budget control | Reserve before the call, settle after | Total and per-user daily limits, reset at midnight KST, verified |
+| Input security | Strong/weak rules and PII masking | Wider masking for accounts, cards, street addresses; auxiliary classifier only for weak signals |
+| Model integration | Guidance path verified with a mock model | Masking and mock HTTP call **pass CI** |
+| Audit trail | JSON logs without raw request text | Hash-chain integrity verification, operational metrics aggregation |
 
-#### 슬롯 부하 시험 · 실제 사용에서는 어떤 차이가 있나
+#### Slot load test · what changes in real use
 
-**16슬롯을 초기 운영 후보로 잡았습니다.** 초당 12건을 보낸 모의 시험에서 360건을 모두 처리했고, 성공한 응답의 95%는 0.81초 이내에 도착했습니다. 이 결과와 현재 기능 범위를 보면 **1~5인 부티크 로펌의 내부 상담 준비 도구로는 충분히 검토할 만합니다.** 실제 운영값은 사용할 모델로 부하를 다시 확인한 뒤 확정합니다.
+**16 slots is the initial production candidate.** In a mock test sending 12 requests per second, all 360 requests were handled, and 95% of successful responses arrived within 0.81 s. Given this result and the current feature scope, it is **worth considering as an internal consultation-prep tool for boutique law firms of 1–5 lawyers.** The production value will be fixed after re-running the load test with the model actually used.
 
-**슬롯은 AI가 동시에 답변을 만드는 자리**입니다. 4슬롯이면 네 건까지 답변을 만들고, 자리가 모두 차면 다음 요청은 대기합니다. 대기열까지 차면 새 요청이 거절될 수 있습니다.
+**A slot is a seat where the AI generates an answer concurrently.** With 4 slots, up to four answers are generated at once; when all seats are full, the next request waits. If the queue is also full, new requests may be rejected.
 
-초당 12건씩 요청이 들어오고, 모의 모델이 답변 하나를 만드는 데 0.8초가 걸리는 조건에서 비교했습니다.
+The comparison assumes 12 incoming requests per second and a mock model that takes 0.8 s per answer.
 
-| 동시 답변 자리 | 안내를 받은 요청 | 성공 처리량 | 성공 응답의 95%가 걸린 시간 |
+| Concurrent answer slots | Requests served | Successful throughput | 95th-percentile latency of successful responses |
 |---:|---:|---:|---:|
-| 4슬롯 | 162/360건 · **55% 거절** | 초당 4.68건 | 2.46초 이내 |
-| 8슬롯 | 304/360건 · **15.56% 거절** | 초당 9.30건 | 1.62초 이내 |
-| 16슬롯 | **360/360건** · 거절 0건 | 초당 11.45건 | 0.81초 이내 |
+| 4 slots | 162/360 · **55% rejected** | 4.68 req/s | within 2.46 s |
+| 8 slots | 304/360 · **15.56% rejected** | 9.30 req/s | within 1.62 s |
+| 16 slots | **360/360** · 0 rejected | 11.45 req/s | within 0.81 s |
 
-**사용자가 몰릴 때 차이가 납니다.** 같은 모의 조건에서 초당 6건은 8슬롯으로 모두 처리했고, 초당 12건은 시험한 설정 중 16슬롯에서 모두 처리했습니다. 다만 모의 모델의 대기 시간을 2초로 늘리자, 초당 12건을 받는 16슬롯도 **28.33%를 거절**했습니다. 운영에서는 이용자가 가장 몰리는 시간대의 요청량과 실제 모델의 응답 속도를 함께 측정해 슬롯을 정합니다.
+**The difference shows when users pile up.** Under the same mock conditions, 8 slots handled 6 requests per second fully, and 16 slots was the only tested setting that handled 12 per second fully. However, when the mock model's latency was raised to 2 s, even 16 slots at 12 requests per second **rejected 28.33%**. In production, slots are chosen by measuring peak-hour request volume together with the real model's response speed.
 
-[기존 security-audit 평가](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) · [리팩터 검수 상세](docs/SECURITY_REVIEW_AND_REFACTOR.md) · [A안 CI](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099)
+[Earlier security-audit review](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) · [Refactor review details](docs/SECURITY_REVIEW_AND_REFACTOR.md) · [Plan A CI](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099)
+
+> The linked documents under `docs/` are written in Korean.
 
 <!-- docs:start -->
-## 문서 진행표
+## Document progress
 
-| 순서 | 종류 | 문서 (최신) | 버전 | 마지막 날짜 | 핵심 내용 요약 |
+| # | Type | Document (latest) | Version | Last updated | Summary |
 |---|---|---|---|---|---|
-| 1 | 개발계획서 | [최종 설계·개발계획서](docs/FINAL_DEVELOPMENT_PLAN.md) | v2 | 2026-12-17 | Cathy가 처음 쓴 최종 설계·개발계획서를 리팩터링 결과로 고친 판. 목표와 기준선(430dee4 → 5f44701), OpenShell 박스 하나 실행 설계, 재사용 코드, 6 layer와 격리, A안 검증 작업 |
-| 2 | 개발계획서 | [6 layer 튜닝·리팩토링 계획서](docs/SIX_LAYER_TUNING_PLAN.md) | v2 | 2026-12-17 | 6 layer 실측, A안(R1~R8) 개발 계획, OpenShell 한 박스 구성과 검수 기준 |
-| 3 | 개발 결과 | [6 layer 튜닝 A안 개발 결과](docs/SIX_LAYER_TUNING_RESULT.md) | v2 | 2026-12-17 | 계획서 A안(R1~R8)을 개발한 결과. 오탐 11/40→0/40, 누락 12/30→0/30, 출력 오탐 4/4→0/4, 잠금 15분(마지막 사건부터), 감사 JSON, Spring 35초. 고친 파일·시험 결과·넣지 않은 것과 이유 |
-| 4 | 검수 | [보안 검수와 NemoClaw 리팩터링안](docs/SECURITY_REVIEW_AND_REFACTOR.md) | v2 | 2026-12-17 | 과제 보안 검수 결과(차단 결함 4개 포함), 6 layer 장단점, NemoClaw 리팩터링안과 최종안, 판단 근거, 항목별로 어떻게 고쳤는지(파일·커밋), 고정 admin 계정 수정 |
-| 5 | 보안 평가 | [security-audit 평가와 가드레일 추천](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) | 2026-12-16 | security-audit-skill 기준 평가 결과, spring-ai-privacy-guardrails에서 더하거나 바꿀 것 추천, 검수 문서 수정 제안, /security 스킬 실용성 평가 |
-| 6 | 발표자료 | [보안 문제 세 가지 발표자료](docs/SECURITY_THREE_PROBLEMS_PRESENTATION.md) | v2 | 2026-12-17 | 간접 프롬프트 인젝션, 샌드박스 외부 송신·읽기 전용, 사용자 간 데이터 격리를 문제 → 원리 → 우리 설계 → 해결 → 증거 순으로 정리하고 검증 질문에 답함 |
-| 7 | 공부자료 | [AI 보안 스터디 가이드](docs/SECURITY_STUDY_GUIDE.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_STUDY_GUIDE.md) | 2026-12-16 | 강사 시점 공부 노트. 재설계 보안 흐름도(간단한 한 장, 전체, 부분 확대), 리팩토링 이유와 방법 요약표, 항목별 자세한 설명 |
-| 8 | 개발 환경 점검 | [로컬 구동 검증](docs/LOCAL_ENVIRONMENT_CHECK.md) | v2 | 2026-12-17 | night/legal-1217을 Windows에서 Docker 없이 FastAPI·Spring·화면까지 띄워 확인. 자동 시험 결과, 미확인 항목, 실행 명령 |
-| 9 | 진행 현황 | [남은 작업 현황](docs/REMAINING_WORK.md) | v2 | 2026-12-17 | A안 완료 항목과 OpenShell 실측 등 남은 검증 작업 |
-| 10 | 초기 환경 셋업 | [초기환경셋업.md](docs/초기환경셋업.md) | v2 | 2026-12-17 | Windows PowerShell에서 WSL 2·Ubuntu 설치, Docker Desktop 다운로드 및 연동, NVIDIA NemoClaw 설치, OpenShell과 A+B안 평가 환경 확인 |
-| 11 | 설계서 | [Rag-DB 설계서](docs/RAG_DB_DESIGN.md) | v1 | 2026-12-18 | PostgreSQL·pgvector 범용 문서 적재와 Top-K 검색 |
-| 12 | 설계서 | [Rag-DB 설계서 · 새 A안](docs/RAG_DB_DESIGN_A_PLAN.md) | v1 | 2026-12-18 | 상업용 개발 버전과 비교할 일반 범용 모델 구현 · 사건 DB, 공개 법령·판례 검색, 인용 근거 표시 |
-| 13 | 개발계획서 | [Rag-DB 개발계획서 · 새 A안](docs/RAG_DB_DEVELOPMENT_PLAN_A.md) | v2 | 2026-12-18 | 11번 범용 Rag-DB와 12번 새 A안 설계서를 구현하는 개발계획서. PostgreSQL·pgvector 영속 DB, 사건별 등록·검색, 공개 법령·판례 검색, 인용 검증, 화면·종합 시연(PR 1~4) |
-| 14 | 개발 결과 | Rag-DB 구현 결과 A : 11 + 12번 개발 · 기준 계획서 [12번 새 A안 Rag-DB 개발계획서 v2](docs/RAG_DB_DEVELOPMENT_PLAN_A.md) | — | 2026-12-18 | **PR별 검수 반영 사항**<br>**1. 사건 DB** — OpenShell에서 PostgreSQL 연결과 영속성을 먼저 확인합니다. 계정 ID와 사건 UUID로 접근을 제한하고, 자료 버전·문단 위치를 보존합니다. 사건 내부 정확 검색을 Top-3 검증 기준으로 삼습니다.<br>**2. 공개 법령·판례** — 실시간 검색과 RAG용 공개 자료의 수집·배포를 각각 정의했습니다. 0건·본문 미제공·제공처 장애를 구분하고, 법령의 인용 버전과 시행일을 기록합니다.<br>**3. 상담 안내·인용** — citations가 FastAPI에서 Spring을 거쳐 브라우저까지 전달되는 계약을 추가했습니다. 응답 게시 직전에 자료가 수정·삭제됐는지 다시 확인합니다.<br>**4. 화면·종합 시연** — 합성 사건 등록부터 공식 원문 열기와 인용 구절 확인까지 검증합니다. 사건 격리, 자료 변경, 기존 A안 회귀도 합격 기준에 포함했습니다. |
-| 15 | 진행 현황 | 상업용 버전 개발 중 | — | 2026-12-21 ~ | — |
+| 1 | Development plan | [Final design and development plan](docs/FINAL_DEVELOPMENT_PLAN.md) | v2 | 2026-12-17 | Cathy's original final design and development plan, revised with the refactor results. Goals and baseline (430dee4 → 5f44701), single-box OpenShell execution design, reused code, 6 layers and isolation, Plan A verification work |
+| 2 | Development plan | [6-layer tuning and refactoring plan](docs/SIX_LAYER_TUNING_PLAN.md) | v2 | 2026-12-17 | 6-layer measurements, Plan A (R1–R8) development plan, single-box OpenShell setup and review criteria |
+| 3 | Development result | [6-layer tuning · Plan A result](docs/SIX_LAYER_TUNING_RESULT.md) | v2 | 2026-12-17 | Result of developing Plan A (R1–R8). Input false positives 11/40→0/40, misses 12/30→0/30, output false positives 4/4→0/4, 15-minute lockout (from the last incident), JSON audit log, Spring 35 s. Files changed, test results, what was left out and why |
+| 4 | Review | [Security review and NemoClaw refactor proposal](docs/SECURITY_REVIEW_AND_REFACTOR.md) | v2 | 2026-12-17 | Security review of the assignment (including 4 blocking defects), pros and cons of the 6 layers, NemoClaw refactor proposal and final plan, rationale, how each item was fixed (files · commits), fixed-admin-account fix |
+| 5 | Security assessment | [security-audit assessment and guardrail recommendations](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) | 2026-12-16 | Assessment against security-audit-skill, what to add or change from spring-ai-privacy-guardrails, suggested fixes to the review document, practicality assessment of the /security skill |
+| 6 | Presentation | [Three security problems presentation](docs/SECURITY_THREE_PROBLEMS_PRESENTATION.md) | v2 | 2026-12-17 | Indirect prompt injection, sandbox egress and read-only filesystem, and cross-user data isolation, organized as problem → principle → our design → fix → evidence, with answers to verification questions |
+| 7 | Study material | [AI security study guide](docs/SECURITY_STUDY_GUIDE.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_STUDY_GUIDE.md) | 2026-12-16 | Instructor-style study notes. Redesigned security flow diagrams (one-page simple, full, zoomed-in), summary table of why and how the refactor was done, detailed per-item explanations |
+| 8 | Dev environment check | [Local run verification](docs/LOCAL_ENVIRONMENT_CHECK.md) | v2 | 2026-12-17 | Ran night/legal-1217 on Windows without Docker through FastAPI, Spring and the UI. Automated test results, unverified items, run commands |
+| 9 | Progress | [Remaining work](docs/REMAINING_WORK.md) | v2 | 2026-12-17 | Completed Plan A items and remaining verification work such as OpenShell measurements |
+| 10 | Initial environment setup | [Initial environment setup](docs/초기환경셋업.md) | v2 | 2026-12-17 | Installing WSL 2 and Ubuntu from Windows PowerShell, downloading and linking Docker Desktop, installing NVIDIA NemoClaw, checking OpenShell and the Plan A+B evaluation environment |
+| 11 | Design | [RAG-DB design](docs/RAG_DB_DESIGN.md) | v1 | 2026-12-18 | General-purpose document ingestion on PostgreSQL · pgvector and Top-K search |
+| 12 | Design | [RAG-DB design · new Plan A](docs/RAG_DB_DESIGN_A_PLAN.md) | v1 | 2026-12-18 | General-purpose model implementation to compare with the commercial development version · case DB, public statute and case-law search, citation evidence display |
+| 13 | Development plan | [RAG-DB development plan · new Plan A](docs/RAG_DB_DEVELOPMENT_PLAN_A.md) | v2 | 2026-12-18 | Development plan implementing the general RAG-DB (#11) and the new Plan A design (#12). Persistent PostgreSQL · pgvector DB, per-case registration and search, public statute and case-law search, citation verification, UI and end-to-end demo (PR 1–4) |
+| 14 | Development result | RAG-DB implementation result A: development of #11 + #12 · baseline plan [#12 new Plan A RAG-DB development plan v2](docs/RAG_DB_DEVELOPMENT_PLAN_A.md) | — | 2026-12-18 | **Items reflected from per-PR review**<br>**1. Case DB** — First confirm PostgreSQL connection and persistence in OpenShell. Restrict access by account ID and case UUID, and preserve material versions and paragraph positions. Exact in-case search is the Top-3 verification criterion.<br>**2. Public statutes and case law** — Defined live search and public-data collection/distribution for RAG separately. Distinguish zero results, missing body text and provider outages, and record the cited version and effective date of each statute.<br>**3. Consultation guidance and citations** — Added a contract for citations to travel from FastAPI through Spring to the browser. Re-check just before posting a response whether the material was edited or deleted.<br>**4. UI and end-to-end demo** — Verify from synthetic case registration through opening the official source text and checking the cited passage. Case isolation, material changes and regression of the existing Plan A are part of the acceptance criteria. |
+| 15 | Progress | Commercial version in development | — | 2026-12-21 ~ | — |
 
 <!-- docs:end -->
 
@@ -71,27 +75,27 @@ A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습�
 
 
 <!-- PROJECT_EVOLUTION:START -->
-## 적용 개발 원칙과 프로젝트 발전 순서
+## Development principles applied and project evolution
 
-**기존 10가지 AI Technical PM 운영 원칙으로 개발한 1·2·3 프로젝트를 기반으로, 진화한 designed + grilled + feedbacked Loop + Graph 방법론을 적용해 Legal AI 2차 상업화 개발을 진행할 계획입니다.** 아래 표에는 기존 개발 결과물과 후속 보안 리팩터링 실습, 새로운 방법론과 2차 개발안을 함께 정리했습니다.
+**Building on projects 1–3, developed under the original 10 AI Technical PM operating principles, we plan to carry out the second, commercial Legal AI development using the evolved designed + grilled + feedbacked Loop + Graph methodology.** The table below puts the earlier results, this follow-up security-refactoring exercise, the new methodology and the second-stage development plan side by side.
 
-| 순서 | 원칙·저장소 | 핵심 개발 내용과 발전 방향 |
+| Step | Principle · repository | Core development and direction |
 |---|---|---|
-| **0. 적용 개발 원칙** | [**AI Technical PM Operating Principles**](https://github.com/ai-agent-orchestrator/ai-technical-pm-checklist#ai-technical-pm-operating-principles) | 기술 PM·시장 중심 포지셔닝, AI 시대 개발 방식, 초반 유연·후반 확정, 개발·운영·검증의 균형을 적용합니다. 전체·중간·세부 구조를 이해하고, 이벤트를 코드에 연결하며, 모듈별 완료 검증·오류 시 중단·최종 산출물 구축까지 이어지는 **10가지 운영 원칙**입니다. |
-| **1차 개발 묶음 · 1~3** | **기존 10가지 운영 원칙 적용** | 아래 세 공개 프로젝트는 0번 운영 원칙을 적용해 개발한 결과물입니다. 서비스 기반 구축 → Python 기능 확장·검증 → 재사용 RAG·리서치 모듈로 이어집니다. |
-| **1. 법률 AI 서비스 기반** | [**legal-ai-intake-system**](https://github.com/ai-agent-orchestrator/legal-ai-intake-system/blob/main/README.ko.md) | **Spring Boot 기반 법률 접수·상담 준비 프로토타입.** 선택형 접수·사건 분류·준비 자료·공개 정보 검색, 변호사 배정·상태·내부 메모를 연결했습니다. 인증·역할/문의 접근 권한, 입력·세션·출력 보안, 개인정보 마스킹·비용 통제, 운영·마케팅 집계와 위험 이력·Incident·지표 관측을 함께 정리했습니다. [최종 보고서 PDF](https://github.com/ai-agent-orchestrator/legal-ai-intake-system/blob/main/docs/presentation-pdfs/LEGAL_AI_INTAKE_TEAM_PROJECT_REPORT_FINAL_2026-10-26.pdf). |
-| **2. Python 기능 확장·검증** | [**legal-intake-fastapi-lab**](https://github.com/ai-agent-orchestrator/legal-intake-fastapi-lab/blob/main/README.ko.md) | **FastAPI 단독에서 접수·비동기 안내·법률 마케팅을 검증.** 보안 action 9개(문맥·세션 위험·입력 정책·마스킹·실행 용량·예산·출력 정책·마케팅 검토·위험 기록), 용량 확보→예산 예약→호출→정산→반환을 연결했습니다. 게시글·후기·M01 요약·M02 답변 초안까지 **11개 API**로 제한하며, 검사한 초안만 제공하고 자동 외부 게시하지 않습니다. 검색·RAG는 3번 저장소로 분리합니다. |
-| **3. 재사용 RAG·리서치 설계** | [**langchain-rag-research-agent**](https://github.com/ai-agent-orchestrator/langchain-rag-research-agent/blob/main/README.ko.md) | **구 `python-memvid-guardrail`에서 확장한 검색·브리프·리서치 모듈.** memvid는 테스트 환경에서 쓰기가 불안정해 **Chroma 기반 RAG를 개발 기본값**으로 확정했습니다. 키워드+벡터 하이브리드 검색·리랭킹, 보호 구간·토큰 예산·근거 없으면 생성 중단을 설계했습니다. **LangGraph State·엣지**가 분기·재시도·중단·비용을 통제하고, 리서치는 계획→찬성·반대·한계 검색→추출·비교→누락 재검색→작성·검증으로 분업합니다. 도메인 필터와 보안 어댑터를 분리하고, **골든룰 엣지·유사도·놀람도 세 신호**는 공개 구조만 제공합니다. 보정 가중치·게이트와 후속 엔진 개발은 비공개이며, 합성·규칙 기반 시험과 실제 모델 품질 검증은 구분합니다. |
-| **4. Legal AI 보안 리팩터링** | [**legal-security-refactor**](https://github.com/ai-agent-orchestrator/legal-security-refactor#readme) | **Legal AI 접수 서비스의 보안 리팩터링 실습.** OpenShell 샌드박스 하나에서 React·Spring·FastAPI를 연결하고, 6계층 가드레일·사건별 데이터 격리·온톨로지 기반 RAG 인용 검증을 모의 모델로 확인합니다. [최종 설계·개발계획서](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/main/docs/FINAL_DEVELOPMENT_PLAN.md). |
-| **방법론 진화 · 2차 개발에 적용** | [**designed + grilled + feedbacked Loop + Graph**](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/README.md) | 1~3의 개발 경험을 바탕으로 설계→질문·검증→계획→피드백→전체 구조 재검토→구현을 반복합니다. `/draft → /grillme → /plan → /feedback → /zoomout → /nightcoding` 루프와 모듈·의존 관계·검증 경로를 연결한 Graph로 모듈 검증과 전체 통합·리팩토링을 함께 수행할 계획입니다. [방법론 소개·시각 자료](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/README.md) · [Loop + Graph 가이드](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/docs/loop-graph-dark.pdf). |
-| **2차 개발안 · Legal AI 상업화** | **Spring + FastAPI 통합 → [legal-ai-intake-final](https://github.com/ai-agent-orchestrator/legal-ai-intake-final) (비공개 · 상업화)** | **Spring + FastAPI 통합·비공개 상용화 단계는 Legal AI 2차 개발안에 해당하며, 실제 개발 저장소는 [legal-ai-intake-final](https://github.com/ai-agent-orchestrator/legal-ai-intake-final) (비공개 · 상업화)입니다.** 위의 진화한 **Loop + Graph 방법론을 적용해 개발할 계획**이며, 1~3에서 검증한 보안·검색 모듈을 재사용해 Spring 인증·인가·업무 경계와 FastAPI AI 처리를 연결합니다(`spring-fastapi-async-refactor` 후속 방향). 도메인 온톨로지·자체 DB·다층 보안을 갖춘 Legal AI로 발전시키는 후속 개발·출시 계획입니다. [Legal AI의 위치와 공통 개발 기반](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/README.md). |
+| **0. Principles applied** | [**AI Technical PM Operating Principles**](https://github.com/ai-agent-orchestrator/ai-technical-pm-checklist#ai-technical-pm-operating-principles) | Applies technical-PM and market-centered positioning, the AI-era way of developing, flexibility early and fixing late, and a balance of development, operations and verification. **10 operating principles** that cover understanding the overall, middle and detailed structure, tying events to code, completion checks per module, stopping on error, and building the final deliverable. |
+| **First batch · 1–3** | **Original 10 operating principles applied** | The three public projects below were built applying the principles in step 0. They progress from building the service foundation → extending and verifying Python features → reusable RAG and research modules. |
+| **1. Legal AI service foundation** | [**legal-ai-intake-system**](https://github.com/ai-agent-orchestrator/legal-ai-intake-system/blob/main/README.md) | **A Spring Boot–based legal intake and consultation-prep prototype.** Connects choice-based intake, case classification, preparation materials and public-information search with lawyer assignment, status and internal notes. Covers authentication, role and inquiry access control, input/session/output security, PII masking and cost control, plus operations/marketing aggregation and risk-history, incident and metric observability. [Final report PDF](https://github.com/ai-agent-orchestrator/legal-ai-intake-system/blob/main/docs/presentation-pdfs/LEGAL_AI_INTAKE_TEAM_PROJECT_REPORT_FINAL_2026-10-26.pdf). |
+| **2. Python feature extension and verification** | [**legal-intake-fastapi-lab**](https://github.com/ai-agent-orchestrator/legal-intake-fastapi-lab/blob/main/README.md) | **Verifies intake, asynchronous guidance and legal marketing in FastAPI alone.** Nine security actions (context, session risk, input policy, masking, execution capacity, budget, output policy, marketing review, risk logging), chained as reserve capacity → reserve budget → call → settle → release. Limited to **11 APIs** covering posts, reviews, M01 summaries and M02 draft answers; it provides only checked drafts and never publishes externally on its own. Search and RAG are split out into repository 3. |
+| **3. Reusable RAG and research design** | [**langchain-rag-research-agent**](https://github.com/ai-agent-orchestrator/langchain-rag-research-agent/blob/main/README.md) | **Search, brief and research modules extended from the former `python-memvid-guardrail`.** Because memvid writes were unstable in the test environment, **Chroma-based RAG was fixed as the development default.** Designed hybrid keyword + vector search with reranking, protected spans, token budgets, and stopping generation when there is no evidence. **LangGraph state and edges** control branching, retries, stops and cost; research is divided into plan → pro/con/limit search → extract and compare → re-search for gaps → write and verify. Domain filters and security adapters are separated, and only the public structure of the **golden-rule edge, similarity and surprise signals** is provided. Calibrated weights, gates and follow-up engine development are private, and rule-based synthetic tests are kept distinct from real-model quality verification. |
+| **4. Legal AI security refactoring** | [**legal-security-refactor**](https://github.com/ai-agent-orchestrator/legal-security-refactor#readme) | **A security-refactoring exercise on the Legal AI intake service.** Connects React · Spring · FastAPI in a single OpenShell sandbox and verifies, with a mock model, 6-layer guardrails, per-case data isolation and ontology-based RAG citation verification. [Final design and development plan](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/main/docs/FINAL_DEVELOPMENT_PLAN.md). |
+| **Methodology evolution · applied to stage 2** | [**designed + grilled + feedbacked Loop + Graph**](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/README.md) | Based on the experience of 1–3, repeats design → questioning and verification → planning → feedback → whole-structure review → implementation. Plans to run module verification together with full integration and refactoring, using the `/draft → /grillme → /plan → /feedback → /zoomout → /nightcoding` loop and a Graph linking modules, dependencies and verification paths. [Methodology intro and visuals](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/README.md) · [Loop + Graph guide](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/docs/loop-graph-dark.pdf). |
+| **Stage 2 plan · Legal AI commercialization** | **Spring + FastAPI integration → [legal-ai-intake-final](https://github.com/ai-agent-orchestrator/legal-ai-intake-final) (private · commercial)** | **The Spring + FastAPI integration and private commercialization stage is the Legal AI stage-2 plan; the actual development repository is [legal-ai-intake-final](https://github.com/ai-agent-orchestrator/legal-ai-intake-final) (private · commercial).** It is planned to be built with the evolved **Loop + Graph methodology** above, reusing the security and search modules verified in 1–3 to connect Spring authentication, authorization and business boundaries with FastAPI AI processing (the follow-up direction of `spring-fastapi-async-refactor`). It is the follow-up development and launch plan to grow into a Legal AI with a domain ontology, its own DB and multi-layer security. [Where Legal AI fits and the shared development base](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/README.md). |
 
-### 방법론의 진화와 Legal AI 2차 개발안
+### Methodology evolution and the stage-2 Legal AI plan
 
-[![경험을 기반으로 Loop + Graph를 갱신하며 다음 개발·상업화에 적용하는 발전 흐름](https://raw.githubusercontent.com/ai-agent-orchestrator/legal-ai-intake-system/6c0be1a36fe94fe52cadfbe8043020173624253a/assets/methodology/loop-graph-evolution.png)](https://raw.githubusercontent.com/ai-agent-orchestrator/legal-ai-intake-system/6c0be1a36fe94fe52cadfbe8043020173624253a/assets/methodology/loop-graph-evolution.png)
+[![Flow of updating Loop + Graph from experience and applying it to the next development and commercialization](https://raw.githubusercontent.com/ai-agent-orchestrator/legal-ai-intake-system/6c0be1a36fe94fe52cadfbe8043020173624253a/assets/methodology/loop-graph-evolution.png)](https://raw.githubusercontent.com/ai-agent-orchestrator/legal-ai-intake-system/6c0be1a36fe94fe52cadfbe8043020173624253a/assets/methodology/loop-graph-evolution.png)
 
-[![designed + grilled + feedbacked Loop + Graph를 공통 기반으로 하는 Multi-Agent Core·Legal AI·Medical AI](https://raw.githubusercontent.com/ai-agent-orchestrator/legal-ai-intake-system/6c0be1a36fe94fe52cadfbe8043020173624253a/assets/methodology/three-domains-loop-graph.png)](https://raw.githubusercontent.com/ai-agent-orchestrator/legal-ai-intake-system/6c0be1a36fe94fe52cadfbe8043020173624253a/assets/methodology/three-domains-loop-graph.png)
+[![Multi-Agent Core, Legal AI and Medical AI built on the shared designed + grilled + feedbacked Loop + Graph base](https://raw.githubusercontent.com/ai-agent-orchestrator/legal-ai-intake-system/6c0be1a36fe94fe52cadfbe8043020173624253a/assets/methodology/three-domains-loop-graph.png)](https://raw.githubusercontent.com/ai-agent-orchestrator/legal-ai-intake-system/6c0be1a36fe94fe52cadfbe8043020173624253a/assets/methodology/three-domains-loop-graph.png)
 
-**이 문서의 2차 개발안은 두 번째 그림의 Legal AI 영역입니다.** 기존 1~3의 결과물을 재사용하고, 진화한 방법론을 적용해 Spring + FastAPI 통합과 별도 비공개 Legal AI 상업화 개발로 이어갈 계획입니다. [방법론 원문](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/README.md)
+**The stage-2 plan in this document is the Legal AI area of the second picture.** It reuses the results of 1–3 and, applying the evolved methodology, is planned to continue into Spring + FastAPI integration and a separate private Legal AI commercialization effort. [Methodology source](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/README.md)
 
 <!-- PROJECT_EVOLUTION:END -->
