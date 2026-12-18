@@ -58,7 +58,8 @@ A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습�
 | 9 | 진행 현황 | [남은 작업 현황](docs/REMAINING_WORK.md) | v2 | 2026-12-17 | A안 완료 항목과 OpenShell 실측 등 남은 검증 작업 |
 | 10 | 초기 환경 셋업 | [초기환경셋업.md](docs/초기환경셋업.md) | v2 | 2026-12-17 | Windows PowerShell에서 WSL 2·Ubuntu 설치, Docker Desktop 다운로드 및 연동, NVIDIA NemoClaw 설치, OpenShell과 A+B안 평가 환경 확인 |
 | 11 | 설계서 | [Rag-DB 설계서](docs/RAG_DB_DESIGN.md) | v1 | 2026-12-18 | PostgreSQL·pgvector 범용 문서 적재와 Top-K 검색 |
-| 12 | 진행 현황 | 2번 상업용 버전 개발 중 | — | — | — |
+| 12 | 설계서 | [Rag-DB 설계서 · 새 A안](docs/RAG_DB_DESIGN_A_PLAN.md) | v1 | 2026-12-18 | 상업용 개발 버전과 비교할 일반 범용 모델 구현 · 사건 DB, 공개 법령·판례 검색, 인용 근거 표시 |
+| 13 | 진행 현황 | 상업용 버전 개발 중 | — | — | — |
 
 <!-- docs:end -->
 
