@@ -23,7 +23,7 @@ services:
   legal-app:
     image: homework-legal-app:submission
     profiles: [image-build]
-    build:
+    build: &legal_build
       context: .
       target: legal-app
       additional_contexts:
@@ -32,3 +32,42 @@ services:
     # Refuse to run the app through Compose. OpenShell owns execution and port forwarding.
     entrypoint: ["/bin/false"]
     network_mode: none
+
+  pgvector-db:
+    image: pgvector/pgvector:pg16
+    profiles: [pgvector]
+    environment:
+      POSTGRES_DB: rag
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${RAG_DB_PASSWORD:-rag_local_dev}
+    volumes:
+      - pgvector-data:/var/lib/postgresql/data
+      - ./db/pgvector/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rag -d rag"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  pgvector-app:
+    profiles: [pgvector]
+    build:
+      <<: *legal_build
+      target: pgvector-app
+    depends_on:
+      pgvector-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      RAG_PGVECTOR_DSN: "host=pgvector-db port=5432 dbname=rag user=rag"
+      PGPASSWORD: ${RAG_DB_PASSWORD:-rag_local_dev}
+      RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-demo-hash-v1}
+      FAKE_LLM: ${RAG_FAKE_LLM:-true}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      GUARDRAIL_BACKEND: local
+      PYTHONDONTWRITEBYTECODE: "1"
+
+volumes:
+  pgvector-data:

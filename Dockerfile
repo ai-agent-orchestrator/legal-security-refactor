@@ -46,6 +46,17 @@ RUN apt-get update && \
     /opt/legal/venv/bin/python -m compileall -q app && \
     /opt/legal/venv/bin/python -m unittest discover -s /tmp/legal-rag -p 'test_legal_rag.py'
 
+# Optional public/synthetic learning profile with PostgreSQL retrieval.
+FROM fastapi-build AS pgvector-app
+COPY integrations/requirements-pgvector.txt /tmp/requirements-pgvector.txt
+RUN uv pip install --python /opt/legal/venv/bin/python --requirement /tmp/requirements-pgvector.txt
+COPY integrations/pgvector_rag.py ./app/services/pgvector_rag.py
+COPY integrations/pgvector_app.py ./app/pgvector_app.py
+COPY integrations/test_pgvector_rag.py /tmp/pgvector-tests/test_pgvector_rag.py
+RUN /opt/legal/venv/bin/python -m unittest discover -s /tmp/pgvector-tests
+USER 10001:10001
+CMD ["/opt/legal/venv/bin/python", "-m", "uvicorn", "app.pgvector_app:app", "--host", "0.0.0.0", "--port", "8000"]
+
 # Run the upstream FastAPI suite on the patched app, so a regression in an existing route fails the build.
 # Real NeMo rails and the separate app/rag stack need packages that the submission does not ship.
 FROM fastapi-build AS fastapi-test

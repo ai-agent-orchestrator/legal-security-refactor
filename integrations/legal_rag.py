@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -311,6 +312,17 @@ def collect_evidence(case_type: str, *facts: str, tenant: str | None) -> tuple[P
        are read even when the wording differs ("전세금" -> 임대차 보증금 -> G02).
     """
     query = " ".join(facts)
+    if os.environ.get("RAG_PGVECTOR_DSN"):
+        from app.services.pgvector_rag import BACKEND_ERRORS, repository_from_env
+
+        try:
+            hits = repository_from_env().search(case_type, query)
+        except BACKEND_ERRORS:
+            raise SecurityError("RETRIEVAL_UNAVAILABLE") from None
+        return tuple(
+            Passage(f"G{1001 + index}", case_type, hit["filename"], "pgvector", hit["content"])
+            for index, hit in enumerate(hits)
+        )
     terms = query_terms(query)
     concepts = match_concepts(case_type, query)
     allowed = frozenset(g for concept in concepts for g in concept.documented_by) if concepts else None
@@ -337,4 +349,5 @@ def reflect_answer(answer: str, evidence: tuple[Passage, ...]) -> str | None:
         for item in evidence if item.guide_id in cited))
     if not sources:
         return answer
-    return f"{answer[:7200].rstrip()}\n\n검색한 참고자료 (합성 안내문)\n{sources}"
+    source_label = "pgvector 학습 자료" if any(item.source_version == "pgvector" for item in evidence) else "합성 안내문"
+    return f"{answer[:7200].rstrip()}\n\n검색한 참고자료 ({source_label})\n{sources}"

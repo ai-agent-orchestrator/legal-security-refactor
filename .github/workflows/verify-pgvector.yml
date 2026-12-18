@@ -1,0 +1,30 @@
+name: Verify pgvector RAG
+on:
+  push:
+    branches: [codex/pgvector-rag-baseline]
+  pull_request:
+    paths:
+      - 'db/pgvector/**'
+      - 'integrations/*pgvector*'
+      - 'integrations/legal_rag.*'
+      - 'docker-compose.yml'
+      - 'Dockerfile'
+      - '.github/workflows/verify-pgvector.yml'
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build and start pgvector learning profile
+        run: docker compose --profile pgvector up -d --build
+      - name: Test actual PostgreSQL upload and vector search
+        run: docker compose --profile pgvector exec -T -e RAG_TEST_PGVECTOR=1 pgvector-app /opt/legal/venv/bin/python -m unittest discover -s /tmp/pgvector-tests
+      - name: Check service logs on failure
+        if: failure()
+        run: docker compose --profile pgvector logs
+      - name: Stop learning profile
+        if: always()
+        run: docker compose --profile pgvector down
