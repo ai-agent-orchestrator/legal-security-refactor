@@ -59,7 +59,9 @@ A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습�
 | 10 | 초기 환경 셋업 | [초기환경셋업.md](docs/초기환경셋업.md) | v2 | 2026-12-17 | Windows PowerShell에서 WSL 2·Ubuntu 설치, Docker Desktop 다운로드 및 연동, NVIDIA NemoClaw 설치, OpenShell과 A+B안 평가 환경 확인 |
 | 11 | 설계서 | [Rag-DB 설계서](docs/RAG_DB_DESIGN.md) | v1 | 2026-12-18 | PostgreSQL·pgvector 범용 문서 적재와 Top-K 검색 |
 | 12 | 설계서 | [Rag-DB 설계서 · 새 A안](docs/RAG_DB_DESIGN_A_PLAN.md) | v1 | 2026-12-18 | 상업용 개발 버전과 비교할 일반 범용 모델 구현 · 사건 DB, 공개 법령·판례 검색, 인용 근거 표시 |
-| 13 | 진행 현황 | 상업용 버전 개발 중 | — | — | — |
+| 13 | 개발계획서 | [Rag-DB 개발계획서 · 새 A안](docs/RAG_DB_DEVELOPMENT_PLAN_A.md) | v2 | 2026-12-18 | 11번 범용 Rag-DB와 12번 새 A안 설계서를 구현하는 개발계획서. PostgreSQL·pgvector 영속 DB, 사건별 등록·검색, 공개 법령·판례 검색, 인용 검증, 화면·종합 시연(PR 1~4) |
+| 14 | 개발 결과 | Rag-DB 구현 결과 A : 11 + 12번 개발 | — | — | — |
+| 15 | 진행 현황 | 상업용 버전 개발 중 | — | — | — |
 
 <!-- docs:end -->
 
