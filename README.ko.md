@@ -69,7 +69,12 @@ A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습�
 
 <img width="1672" height="941" alt="legal-intake-system-concept" src="https://github.com/user-attachments/assets/3e350db7-088e-4c09-8f66-a504c6b38880" />
 
-<img width="440" height="440" alt="judge-penguin-samo" src="https://github.com/user-attachments/assets/a13f402e-8dd9-435b-85ad-0c3299c65c86" />
+<table>
+  <tr>
+    <td><img width="360" height="360" alt="judge-penguin-samo" src="https://github.com/user-attachments/assets/a13f402e-8dd9-435b-85ad-0c3299c65c86" /></td>
+    <td><img width="360" height="360" alt="의사봉을 내리치는 둥근 판사 펭귄" src="./assets/judge-penguin-round.webp" /></td>
+  </tr>
+</table>
 
 
 <!-- PROJECT_EVOLUTION:START -->
