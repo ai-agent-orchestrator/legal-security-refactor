@@ -10,6 +10,8 @@
 | Input / output | Input false positives **11/40**, attack misses **12/30**, output false positives **4/4** | Same synthetic sets: **0/40**, **0/30**, **0/4** |
 | Execution boundary | Two boxes failed to connect · hardening settings missing | One box with an egress-blocking policy · Docker isolation confirmed |
 
+![Wrong blocks and misses before and after the fix](assets/security-accuracy.en.svg)
+
 ### At a glance
 
 | | |
@@ -35,6 +37,8 @@ We reviewed the six security layers of the original intake service, moved the bo
 | 5. Output defense | Citation and PII checks were sound; reusing input rules blocked correct warnings; every search hit listed as a source | Output-only leak rules; only cited sources shown; fabricated citations blocked as `BLOCKED_UNVERIFIED_CITATION` | Output false positives 4/4 → 0/4 |
 | 6. Risk log · audit | In-memory only, lost on restart | One JSON line per decision with no raw text (Plan A) · hash-chain integrity (Plan A+B) | Blocks can be traced after the fact |
 | + NemoClaw / OpenShell isolation | Two boxes that could not call each other; automatic providers; no resource caps | One box, one policy: egress deny-all, automatic providers off, Landlock required, non-root user, read-only app, writable `/tmp` only | Highest-value layer: damage is capped even if an injection succeeds |
+
+![Review item verdicts before and after the fix](assets/review-items.en.svg)
 
 | Review measure | Before | After |
 |---|---|---|
