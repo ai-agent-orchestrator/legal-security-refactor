@@ -4,6 +4,16 @@
 
 Plan A was verified with synthetic regression tests; Plan A+B with engine-integration CI. Performance in a real OpenShell production environment and with a real model is still pending measurement.
 
+### Refactor results
+
+| Check item | Before refactor | Plan A · refactor + NemoClaw |
+|---|---|---|
+| Access and case isolation | FastAPI port 8000 exposed on the host | 8000 internal only · another user's case returns **404** |
+| Spring → FastAPI | Screen and AI guidance disconnected | Login → guidance → block **passes CI** |
+| Documents and citations | Every search result shown as a source | Only actually cited sources shown · citations without evidence blocked |
+| Input / output | Input false positives **11/40**, attack misses **12/30**, output false positives **4/4** | Same synthetic sets: **0/40**, **0/30**, **0/4** |
+| Execution boundary | Two boxes failed to connect · hardening settings missing | One box with an egress-blocking policy · Docker isolation confirmed |
+
 ### At a glance
 
 | | |
@@ -17,16 +27,6 @@ Plan A was verified with synthetic regression tests; Plan A+B with engine-integr
 ### Security experiment · NemoClaw and 6-layer refactor
 
 We reviewed the six security layers of the original intake service, moved the boundary controls into a NemoClaw/OpenShell sandbox, and measured again. All runs used a mock model (0 real-model calls) in CI. The review and evaluation below summarize the security review done by Claude Opus; details are in the linked `docs/`.
-
-#### Result summary (Plan A)
-
-| Check item | Before refactor | Plan A · refactor + NemoClaw |
-|---|---|---|
-| Access and case isolation | FastAPI port 8000 exposed on the host | 8000 internal only · another user's case returns **404** |
-| Spring → FastAPI | Screen and AI guidance disconnected | Login → guidance → block **passes CI** |
-| Documents and citations | Every search result shown as a source | Only actually cited sources shown · citations without evidence blocked |
-| Input / output | Input false positives **11/40**, attack misses **12/30**, output false positives **4/4** | Same synthetic sets: **0/40**, **0/30**, **0/4** |
-| Execution boundary | Two boxes failed to connect · hardening settings missing | One box with an egress-blocking policy · Docker isolation confirmed |
 
 #### 6-layer evaluation
 
