@@ -53,11 +53,11 @@ We reviewed the six security layers of the original intake service, moved the bo
 
 ### Plan A vs. Plan A+B commercial engine
 
-**Plan A proved the security structure; Plan A+B turns it into an engine a firm can run every day: shared limits, budget control, wider masking, tamper-evident audit.** Maximum concurrent users for the whole server and real-model throughput are separate measurement items.
+**Plan A proved the security structure; Plan A+B turns it into an engine a firm can run every day: shared limits, budget control, wider masking, tamper-evident audit.** The 2 and 4 in the table are not capacity ceilings. They show that one limit holds across several servers; how much the engine actually handles is in the charts below.
 
 | Criterion | Plan A | Plan A+B · commercial engine | What it means for a firm |
 |---|---|---|---|
-| Model-call slot setting | **2** concurrent | **4** combined with shared Redis · all **12** synthetic requests from 2 independent processes completed | The concurrency limit holds even when the server runs as more than one process |
+| Concurrent answer slots | **2** fixed · held only inside one server | **One shared limit** held across several servers (2 servers, 4 slots combined, 12/12 completed) · slot count can grow, tested up to **16** | Add slots when requests pile up; adding servers does not break the limit |
 | Budget control | Reserve before the call, settle after | Total and per-user daily limits, reset at midnight KST, verified | One user or runaway loop cannot drain the firm's budget; the day boundary matches the Korean business day |
 | Input security | Strong/weak rules and PII masking | Wider masking for accounts, cards, street addresses; auxiliary classifier only for weak signals | Client identifiers are masked before the model call without blocking honest statements |
 | Model integration | Guidance path verified with a mock model | Masking and mock HTTP call **pass CI** | The model-call path is built and tested; the real-model run is pending |
@@ -67,21 +67,32 @@ We reviewed the six security layers of the original intake service, moved the bo
 
 Plan A was verified with synthetic regression tests; Plan A+B with engine-integration CI. Performance in a real OpenShell production environment and with a real model is still pending measurement.
 
-#### Slot load test · what changes in real use
+#### Plan A+B engine + 16 slots · when requests pile up
 
-**16 slots is the initial production candidate.** In a mock test sending 12 requests per second, all 360 requests were handled, and 95% of successful responses arrived within 0.81 s. Given this result and the current feature scope, it is **worth considering as an internal consultation-prep tool for boutique law firms of 1–5 lawyers.** The production value will be fixed after re-running the load test with the model actually used.
+**At the busiest moment tested (12 requests per second), 16 slots answered all 360 requests, and 95% of clients got an answer within 0.81 s.** Under the same conditions, 4 slots rejected 55%. Given this result and the current feature scope, it is **worth considering as an internal consultation-prep tool for boutique law firms of 1–5 lawyers.**
 
-**A slot is a seat where the AI generates an answer concurrently.** With 4 slots, up to four answers are generated at once; when all seats are full, the next request waits. If the queue is also full, new requests may be rejected. As a rule of thumb, maximum throughput is about the number of slots divided by the time one answer takes (4 slots ÷ 0.8 s ≈ 5 per second; measured 4.68).
+![Requests answered and wait time by slot count at 12 requests per second](assets/slot-peak.en.svg)
 
-The comparison assumes 12 incoming requests per second and a mock model that takes 0.8 s per answer.
+**A slot is a seat where the AI writes an answer.** When every seat is taken, the next request waits; when the queue is also full, it is rejected.
 
-| Concurrent answer slots | Requests served | Successful throughput | 95th-percentile latency of successful responses |
-|---:|---:|---:|---:|
-| 4 slots | 162/360 · **55% rejected** | 4.68 req/s | within 2.46 s |
-| 8 slots | 304/360 · **15.56% rejected** | 9.30 req/s | within 1.62 s |
-| 16 slots | **360/360** · 0 rejected | 11.45 req/s | within 0.81 s |
+![Share of requests answered by load level](assets/slot-load.en.svg)
 
-**The difference shows when users pile up.** Under the same mock conditions, 8 slots handled 6 requests per second fully, and 16 slots was the only tested setting that handled 12 per second fully. However, when the mock model's latency was raised to 2 s, even 16 slots at 12 requests per second **rejected 28.33%**. In production, slots are chosen by measuring peak-hour request volume together with the real model's response speed.
+| Answer slots (12 req/s) | Requests answered | Answers per second | Time until 95% get an answer |
+|---|---:|---:|---:|
+| Plan A · 2 slots | not measured | not measured | not measured |
+| A+B · 4 slots | 162/360 · **55% rejected** | 4.68 | 2.46 s |
+| A+B · 8 slots | 304/360 · **15.56% rejected** | 9.30 | 1.62 s |
+| A+B · 16 slots | **360/360** · 0 rejected | 11.45 | **0.81 s** |
+
+**A slower AI needs more slots.** 16 slots at 12 requests per second:
+
+| Time the AI takes per answer | Requests answered | Time until 95% get an answer |
+|---|---:|---:|
+| 0.8 s | 360/360 | 0.81 s |
+| 1.2 s | 360/360 | 1.21 s |
+| 2.0 s | 258/360 · **28.33% rejected** | 3.34 s |
+
+So 16 slots is the production candidate and is not yet in the deployment settings. It will be fixed after re-measuring peak-hour volume with the model actually used. Test conditions: Plan A+B engine, 2 server processes, mock AI, 2 runs of 15 s per condition, 2,970 requests in total.
 
 ### Why this model fits boutique firms of 1–5 lawyers
 
@@ -92,7 +103,7 @@ Tags show which reviewer weighs a row most: **[A]** architect · **[L]** practic
 | 1 | **Client confidentiality** [L][A] | Client facts must not reach other clients or the outside | Per-case isolation (another user's case → 404) · egress deny-all sandbox · accounts, cards and street addresses masked before the model call · audit logs keep no raw text | Built around the duty of confidentiality. Verified in CI; live OpenShell measurement pending |
 | 2 | **Answers a lawyer can verify** [L] | An AI draft is only useful if its citations can be checked quickly | Only actually cited sources are shown · citations without evidence are blocked with a reason code · drafts only, nothing is published on its own | Review becomes checking sources, not re-researching. Verified on a mock model; real-model citation quality pending |
 | 3 | **Predictable cost** [V][L] | A small firm cannot absorb a surprise bill | Reserve before the call, settle after · total and per-user daily limits reset at midnight KST · box capped at CPU 2 · 2 Gi | Spend has a ceiling. Real cost per consultation is unmeasured until the real-model run |
-| 4 | **Right-sized capacity** [A][V] | Enough for a few lawyers and their prospective clients, not an over-built cluster | 16 slots handled 12 requests/s with 0 rejected (mock, 0.8 s) · at a 2 s model, 16 slots allow about 8 answers/s by the rule of thumb above | Headroom above what a 5-lawyer firm's intake is likely to need (our estimate). Re-measure with the real model |
+| 4 | **Right-sized capacity** [A][V] | Enough for a few lawyers and their prospective clients, not an over-built cluster | 16 slots handled 12 requests/s with 0 rejected (mock, 0.8 s) · with a 2 s AI, 6 req/s fully handled and 12 req/s 28.33% rejected | Headroom above what a 5-lawyer firm's intake is likely to need (our estimate). Re-measure with the real model |
 | 5 | **Small operating surface** [A] | No dedicated IT staff | One sandbox, one exposed port (8080), two processes that stop together · static guidance if the AI path fails · the image only builds when every test passes | One unit to run and watch |
 | 6 | **Accountability after the fact** [L][A] | If a client disputes advice, the firm must reconstruct what happened | Hash-chain audit (Plan A+B) · JSON audit lines with trace ID, session hash, reason, rule and result, never the raw text | A tamper-evident trail without storing sensitive text. Verified in engine-integration CI |
 | 7 | **Security that does not depend on guessing attacks** [A] | Rule lists always lag attackers | Port closure, egress deny-all, a model with no tools or secrets, and output checks cap the damage | Protection holds even when a rule misses |
