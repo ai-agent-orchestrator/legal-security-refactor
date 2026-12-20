@@ -1,9 +1,5 @@
 [한국어](README.ko.md) · **English**
 
-## Plan A vs. Plan A+B · security-audit comparison
-
-Plan A was verified with synthetic regression tests; Plan A+B with engine-integration CI. Performance in a real OpenShell production environment and with a real model is still pending measurement.
-
 ### Refactor results
 
 | Check item | Before refactor | Plan A · refactor + NemoClaw |
@@ -28,7 +24,7 @@ Plan A was verified with synthetic regression tests; Plan A+B with engine-integr
 
 We reviewed the six security layers of the original intake service, moved the boundary controls into a NemoClaw/OpenShell sandbox, and measured again. All runs used a mock model (0 real-model calls) in CI. The review and evaluation below summarize the security review done by Claude Opus; details are in the linked `docs/`.
 
-#### 6-layer evaluation
+#### 6-layered security system (on Spring Boot) vs +Nemoclaw evaluation
 
 | Layer | Finding before | What changed | Effect |
 |---|---|---|---|
@@ -47,7 +43,7 @@ We reviewed the six security layers of the original intake service, moved the bo
 | 21 architect checks | pass 2 · fail 11 · caution 5 · unverified 3 | pass or resolved 17 · deliberately left out 4 · fail 0 |
 | Session lockout | 30 min from the first incident | 15 min from the last incident |
 
-**Security effect.** Most of the real protection comes from structure, not from attack-sentence rules: closing port 8000, one sandbox with deny-all egress, a model with no tools or secrets, and output checks set the ceiling on damage no matter how clever a prompt is. The rule tuning mainly stopped punishing honest clients and made every block traceable.
+**😎😍👌Security effect.** Most of the real protection comes from structure, not from attack-sentence rules: closing port 8000, one sandbox with deny-all egress, a model with no tools or secrets, and output checks set the ceiling on damage no matter how clever a prompt is. The rule tuning mainly stopped punishing honest clients and made every block traceable.
 
 **What these results do not show**
 
@@ -66,6 +62,10 @@ We reviewed the six security layers of the original intake service, moved the bo
 | Input security | Strong/weak rules and PII masking | Wider masking for accounts, cards, street addresses; auxiliary classifier only for weak signals | Client identifiers are masked before the model call without blocking honest statements |
 | Model integration | Guidance path verified with a mock model | Masking and mock HTTP call **pass CI** | The model-call path is built and tested; the real-model run is pending |
 | Audit trail | JSON logs without raw request text | Hash-chain integrity verification, operational metrics aggregation | A tamper-evident record for later review that stores no sensitive text |
+
+## Plan A vs. Plan A+B · security-audit comparison
+
+Plan A was verified with synthetic regression tests; Plan A+B with engine-integration CI. Performance in a real OpenShell production environment and with a real model is still pending measurement.
 
 #### Slot load test · what changes in real use
 
