@@ -4,7 +4,7 @@
 |---|---|
 | 대상 | `legal-security-refactor` (옛 이름 homework-legal-security) 기준판 `430dee4` (브랜치 `codex/agentic-rag`) |
 | 합쳐지는 코드 | `legal-ai-intake-system@6c0be1a` (React·Spring), `legal-intake-fastapi-lab@c351a65` (FastAPI 보안 파이프라인), `langchain-rag-research-agent` (온톨로지 규칙 모양만 참고) |
-| 보안 설계 기준 | `ai-security-architecture@843e0d0` (통제 37개, 12개 영역) |
+| 보안 설계 기준 | 비공개 보안 설계 (통제 37개, 12개 영역) |
 | 검수 관점 | 수석 소프트웨어 아키텍트 + 시니어 보안 아키텍트 (보안 리팩터링 실습과 공부용) |
 | 수정 브랜치 | `claude/project-thread-jea7up` (기준 브랜치 병합은 Cathy 허락 뒤) |
 | 수정 커밋 | `fa78e83` 차단 결함 4개, `a4ef038` 나머지 고칠 목록, `4ffe8fb` CI가 잡은 연결 버그 |
