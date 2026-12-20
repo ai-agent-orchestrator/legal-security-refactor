@@ -4,7 +4,20 @@
 
 Plan A was verified with synthetic regression tests; Plan A+B with engine-integration CI. Performance in a real OpenShell production environment and with a real model is still pending measurement.
 
-### Refactor results
+### At a glance
+
+| | |
+|---|---|
+| **What it is** | A client-intake and consultation-prep AI for boutique law firms of 1–5 lawyers. React · Spring · FastAPI run inside one NemoClaw/OpenShell sandbox. It produces checked drafts for a lawyer to review; it never publishes or decides on its own. |
+| **Why a small firm can adopt it** | Client facts are isolated per case and cannot leave the sandbox · every answer carries only verifiable citations · model spend is capped per day and per user · one box with one exposed port, and a static fallback if the AI path is down. |
+| **What is proven** | Plan A: 216 original FastAPI tests, 27 RAG · isolation · tuning tests and 282 Spring tests pass in CI. On the project's synthetic sets, input false positives, attack misses and output false positives fell from 11/40 · 12/30 · 4/4 to 0/40 · 0/30 · 0/4. Plan A+B: the commercial engine passes engine-integration CI. |
+| **What is not proven yet** | Everything above ran on a mock model. Real-model answer quality, real-model load and live OpenShell measurement are still pending. |
+
+### Security experiment · NemoClaw and 6-layer refactor
+
+We reviewed the six security layers of the original intake service, moved the boundary controls into a NemoClaw/OpenShell sandbox, and measured again. All runs used a mock model (0 real-model calls) in CI.
+
+#### Result summary (Plan A)
 
 | Check item | Before refactor | Plan A · refactor + NemoClaw |
 |---|---|---|
@@ -14,23 +27,50 @@ Plan A was verified with synthetic regression tests; Plan A+B with engine-integr
 | Input / output | Input false positives **11/40**, attack misses **12/30**, output false positives **4/4** | Same synthetic sets: **0/40**, **0/30**, **0/4** |
 | Execution boundary | Two boxes failed to connect · hardening settings missing | One box with an egress-blocking policy · Docker isolation confirmed |
 
+#### 6-layer evaluation
+
+| Layer | Finding before | What changed | Effect |
+|---|---|---|---|
+| 1. Access · data boundary | FastAPI had no authentication and port 8000 was open to the host, so Spring login could be bypassed; sequential case IDs exposed other users' cases; fixed admin account | FastAPI reachable only on loopback inside the box; Spring sets the session ID; fixed admin account removed in box runs | Other user's case → 404 · `admin/admin123` → 401 · bypass route closed |
+| 2. Session risk | Backfired on honest users: lockout counted from the first incident, and a client could reset its score by changing the session ID | Only strong signals count; 15 minutes counted from the last incident; weak signals logged only | Honest clients are no longer locked out by false positives |
+| 3. Input defense | PII masking worked; attack-sentence rules were weak and noisy | Strong/weak rule split; spaced, digit-swapped and base64-hidden text decoded and re-checked; wider masking | False positives 11/40 → 0/40 · misses 12/30 → 0/30 (own regression set) |
+| 4. Resource control | Spring gave up (15 s) before FastAPI (30 s); no cap on the box | Spring waits 35 s and shows a fallback notice; box capped at CPU 2 · memory 2 Gi | No orphaned generation · users see why a fallback appeared |
+| 5. Output defense | Citation and PII checks were sound; reusing input rules blocked correct warnings; every search hit listed as a source | Output-only leak rules; only cited sources shown; fabricated citations blocked as `BLOCKED_UNVERIFIED_CITATION` | Output false positives 4/4 → 0/4 |
+| 6. Risk log · audit | In-memory only, lost on restart | One JSON line per decision with no raw text (Plan A) · hash-chain integrity (Plan A+B) | Blocks can be traced after the fact |
+| + NemoClaw / OpenShell isolation | Two boxes that could not call each other; automatic providers; no resource caps | One box, one policy: egress deny-all, automatic providers off, Landlock required, non-root user, read-only app, writable `/tmp` only | Highest-value layer: damage is capped even if an injection succeeds |
+
+| Review measure | Before | After |
+|---|---|---|
+| 10-item security review | pass 3 · fail 4 · unverified 3 | pass 7 · fail 0 · unverified 3 |
+| Submission-blocking defects | 4 | 0 |
+| 21 architect checks | pass 2 · fail 11 · caution 5 · unverified 3 | pass or resolved 17 · deliberately left out 4 · fail 0 |
+| Session lockout | 30 min from the first incident | 15 min from the last incident |
+
+**Security effect.** Most of the real protection comes from structure, not from attack-sentence rules: closing port 8000, one sandbox with deny-all egress, a model with no tools or secrets, and output checks set the ceiling on damage no matter how clever a prompt is. The rule tuning mainly stopped punishing honest clients and made every block traceable.
+
+**What these results do not show**
+
+- **Mock model only.** Real-model behavior has not been measured.
+- **Our own test sets.** The 40 normal, 30 attack and 4 answer samples were written alongside the tuning, so 0/30 is a regression result, not a detection rate. An independent red-team is pending.
+- **Isolation measured in CI and Docker.** Live OpenShell measurement of egress blocking and Landlock has a script (`openshell/verify.sh`) but has not been run yet.
+
 ### Plan A vs. Plan A+B commercial engine
 
-Maximum concurrent users for the whole server and real-model throughput are separate measurement items.
+**Plan A proved the security structure; Plan A+B turns it into an engine a firm can run every day: shared limits, budget control, wider masking, tamper-evident audit.** Maximum concurrent users for the whole server and real-model throughput are separate measurement items.
 
-| Criterion | Plan A | Plan A+B · commercial engine |
-|---|---|---|
-| Model-call slot setting | **2** concurrent | **4** combined with shared Redis · all **12** synthetic requests from 2 independent processes completed |
-| Budget control | Reserve before the call, settle after | Total and per-user daily limits, reset at midnight KST, verified |
-| Input security | Strong/weak rules and PII masking | Wider masking for accounts, cards, street addresses; auxiliary classifier only for weak signals |
-| Model integration | Guidance path verified with a mock model | Masking and mock HTTP call **pass CI** |
-| Audit trail | JSON logs without raw request text | Hash-chain integrity verification, operational metrics aggregation |
+| Criterion | Plan A | Plan A+B · commercial engine | What it means for a firm |
+|---|---|---|---|
+| Model-call slot setting | **2** concurrent | **4** combined with shared Redis · all **12** synthetic requests from 2 independent processes completed | The concurrency limit holds even when the server runs as more than one process |
+| Budget control | Reserve before the call, settle after | Total and per-user daily limits, reset at midnight KST, verified | One user or runaway loop cannot drain the firm's budget; the day boundary matches the Korean business day |
+| Input security | Strong/weak rules and PII masking | Wider masking for accounts, cards, street addresses; auxiliary classifier only for weak signals | Client identifiers are masked before the model call without blocking honest statements |
+| Model integration | Guidance path verified with a mock model | Masking and mock HTTP call **pass CI** | The model-call path is built and tested; the real-model run is pending |
+| Audit trail | JSON logs without raw request text | Hash-chain integrity verification, operational metrics aggregation | A tamper-evident record for later review that stores no sensitive text |
 
 #### Slot load test · what changes in real use
 
 **16 slots is the initial production candidate.** In a mock test sending 12 requests per second, all 360 requests were handled, and 95% of successful responses arrived within 0.81 s. Given this result and the current feature scope, it is **worth considering as an internal consultation-prep tool for boutique law firms of 1–5 lawyers.** The production value will be fixed after re-running the load test with the model actually used.
 
-**A slot is a seat where the AI generates an answer concurrently.** With 4 slots, up to four answers are generated at once; when all seats are full, the next request waits. If the queue is also full, new requests may be rejected.
+**A slot is a seat where the AI generates an answer concurrently.** With 4 slots, up to four answers are generated at once; when all seats are full, the next request waits. If the queue is also full, new requests may be rejected. As a rule of thumb, maximum throughput is about the number of slots divided by the time one answer takes (4 slots ÷ 0.8 s ≈ 5 per second; measured 4.68).
 
 The comparison assumes 12 incoming requests per second and a mock model that takes 0.8 s per answer.
 
@@ -42,7 +82,31 @@ The comparison assumes 12 incoming requests per second and a mock model that tak
 
 **The difference shows when users pile up.** Under the same mock conditions, 8 slots handled 6 requests per second fully, and 16 slots was the only tested setting that handled 12 per second fully. However, when the mock model's latency was raised to 2 s, even 16 slots at 12 requests per second **rejected 28.33%**. In production, slots are chosen by measuring peak-hour request volume together with the real model's response speed.
 
-[Earlier security-audit review](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) · [Refactor review details](docs/SECURITY_REVIEW_AND_REFACTOR.md) · [Plan A CI](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099)
+### Why this model fits boutique firms of 1–5 lawyers
+
+Tags show which reviewer weighs a row most: **[A]** architect · **[L]** practicing lawyer · **[V]** investor.
+
+| # | Fit criterion | What a small firm needs | What this design provides (evidence) | Conclusion |
+|---|---|---|---|---|
+| 1 | **Client confidentiality** [L][A] | Client facts must not reach other clients or the outside | Per-case isolation (another user's case → 404) · egress deny-all sandbox · accounts, cards and street addresses masked before the model call · audit logs keep no raw text | Built around the duty of confidentiality. Verified in CI; live OpenShell measurement pending |
+| 2 | **Answers a lawyer can verify** [L] | An AI draft is only useful if its citations can be checked quickly | Only actually cited sources are shown · citations without evidence are blocked with a reason code · drafts only, nothing is published on its own | Review becomes checking sources, not re-researching. Verified on a mock model; real-model citation quality pending |
+| 3 | **Predictable cost** [V][L] | A small firm cannot absorb a surprise bill | Reserve before the call, settle after · total and per-user daily limits reset at midnight KST · box capped at CPU 2 · 2 Gi | Spend has a ceiling. Real cost per consultation is unmeasured until the real-model run |
+| 4 | **Right-sized capacity** [A][V] | Enough for a few lawyers and their prospective clients, not an over-built cluster | 16 slots handled 12 requests/s with 0 rejected (mock, 0.8 s) · at a 2 s model, 16 slots allow about 8 answers/s by the rule of thumb above | Headroom above what a 5-lawyer firm's intake is likely to need (our estimate). Re-measure with the real model |
+| 5 | **Small operating surface** [A] | No dedicated IT staff | One sandbox, one exposed port (8080), two processes that stop together · static guidance if the AI path fails · the image only builds when every test passes | One unit to run and watch |
+| 6 | **Accountability after the fact** [L][A] | If a client disputes advice, the firm must reconstruct what happened | Hash-chain audit (Plan A+B) · JSON audit lines with trace ID, session hash, reason, rule and result, never the raw text | A tamper-evident trail without storing sensitive text. Verified in engine-integration CI |
+| 7 | **Security that does not depend on guessing attacks** [A] | Rule lists always lag attackers | Port closure, egress deny-all, a model with no tools or secrets, and output checks cap the damage | Protection holds even when a rule misses |
+| 8 | **Claims a reviewer can check** [V] | Early-stage claims must be testable | Built from modules of three earlier public projects · each result above ties to a test or CI run · limits are listed in this README | The evidence is bounded but real, and the remaining risk is named and measurable |
+
+**Total conclusion.** For a 1–5 lawyer firm the question is not whether the AI is clever, but whether it can be trusted with client facts, at a cost the firm can predict, without hiring IT. This design answers those three with structure rather than promises: isolated cases in a closed sandbox, answers that carry only verifiable citations, capped spend, and one unit to run. The evidence is CI results on a mock model, so it supports "worth piloting", not "production-proven". Market sizing and lawyer-advertising rules are outside this document. The next milestone is clearing the gates below, not adding features.
+
+| Next proof gate | What to measure | Why it matters |
+|---|---|---|
+| Real-model load re-run | Slots at the real model's latency and peak-hour request volume | Fixes the production slot value (16 is a candidate) |
+| Live OpenShell measurement | `sh openshell/verify.sh` · egress block and Landlock | Turns CI-level isolation into runtime evidence |
+| Real-model quality | Answer and citation quality reviewed by lawyers | Usefulness is unproven on a mock model |
+| Independent red-team | An attack set not written alongside the tuning | Turns the regression result into a detection rate |
+
+[Earlier security-audit review](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) · [Refactor review details](docs/SECURITY_REVIEW_AND_REFACTOR.md) · [6-layer tuning plan](docs/SIX_LAYER_TUNING_PLAN.md) · [Plan A result](docs/SIX_LAYER_TUNING_RESULT.md) · [Plan A CI](https://github.com/ai-agent-orchestrator/legal-security-refactor/actions/runs/49729950099)
 
 > The linked documents under `docs/` are written in Korean.
 
