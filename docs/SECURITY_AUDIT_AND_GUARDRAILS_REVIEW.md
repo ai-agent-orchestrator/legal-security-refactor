@@ -134,44 +134,6 @@
 | 이번에 실제로 돌려 보니 | 검증기 2개와 시험 65개는 바로 돌아요. 소스 읽기 → 단위표 → 판정 흐름이 이번 F1을 찾아냈어요 (기존 검수에서 "뺌"으로 넘긴 걸 다시 올림) |
 | 주의 | 스킬은 대상 코드를 샌드박스 없이 실행하지 말라고 해요. 이 컨테이너에선 CI(`--network none`) 결과를 증거로 쓰는 게 현실적이에요 |
 
-### 4-3. SKILL.md 초안 (저장은 카드로)
-
-```markdown
----
-name: security
-description: Run ONLY when the user types /security. security-audit-skill 기준으로 저장소(또는 바뀐 범위)를 보안 평가하고, 확인됨·확인 대기·기각을 나눈 짧은 표로 보고한다.
----
-
-# /security
-
-## 0. 기준 받기 (매번)
-- 기준 저장소: ai-agent-orchestrator/security-audit-skill, 커밋 c1c8a8c 고정 (갱신은 사용자 허락 뒤 이 줄만 바꿈)
-- 저장소 밖 임시 폴더에 얕게 clone. 기준 문서의 SKILL.md와 고른 동반 문서만 읽는다
-- `node validate-findings.test.cjs`와 `validate-coverage-ledger.test.cjs`가 통과해야 시작
-
-## 1. 범위와 프로필
-- 인자 없으면: 직전 /security 기준 커밋 이후 바뀐 파일 + 그 파일이 닿는 경계만 (scoped quick)
-- `/security full` 이면 standard. 출시 전에만 권장, 에이전트 수 예산을 먼저 보고하고 허락받는다
-- AI·RAG·에이전트 코드가 있으면 AI-AND-LLM.md는 항상 동반
-
-## 2. 지키는 규칙
-- 대상 코드는 네트워크 없는 컨테이너가 아니면 실행하지 않는다. 대신 CI 결과를 증거로 인용
-- 실제 모델·유료 API 호출 금지
-- 산출물(run-metadata, coverage-ledger, findings)은 대상 저장소 밖 프로젝트 폴더 security-audit/<repo>/run-N 에
-- 확인 대기에는 심각도를 매기지 않는다. 혼자 돌렸으면 run_status는 incomplete와 이유를 적는다
-- 코드 수정은 하지 않는다. 고칠 목록 → 사용자 허락 → 수정
-
-## 3. 끝나기 전
-- 두 검증기 모두 PASS
-- 이전 run이 있으면 먼저 읽고, 바뀐 소스의 이전 확인됨은 다시 검증
-
-## 4. 보고 (짧게, 표만)
-| 단위 | 경계 | 판정 | 근거 한 줄 |
-| ID | 판정 | 내용 | 가장 작은 수정 |
-- 확인 대기는 로컬 확인 방법과 배포 확인 질문을 한 줄씩
-- 끝에 "범위 밖" 줄을 반드시 넣는다 (나머지가 안전하다는 뜻이 아님)
-```
-
 ## 판 기록
 
 - v1 · 2026-12-16 · 첫 판 (`codex/agentic-rag` e52df34와 같은 내용)
