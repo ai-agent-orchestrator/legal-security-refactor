@@ -1,7 +1,5 @@
 **한국어** · [English](README.md)
 
-[공개 A안 구현 코드 보기](https://github.com/ai-agent-orchestrator/legal-security-refactor/tree/eff41165f6edf8a0f33c483b0f4456cae619d966) · FastAPI 접수, PostgreSQL·pgvector 검색, 인용 검증.
-
 ## A안과 A+B안 · security-audit 비교 평가표
 
 A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습니다. 실제 OpenShell 운영 환경과 실제 모델의 성능은 실측 대기입니다.
@@ -135,7 +133,7 @@ A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습�
 | --- | --- |
 | 아키텍처와 제출 범위 | [아키텍처 요약](ARCHITECTURE_SUMMARY.md)과 [최종 개발계획서](docs/FINAL_DEVELOPMENT_PLAN.md)에서 React·Spring·FastAPI의 역할, 단일 샌드박스 실행 기준, 제출 전 확인 항목을 볼 수 있습니다. 모의 모델로 CI와 Docker에서 검증한 변경은 [6 layer 튜닝 결과](docs/SIX_LAYER_TUNING_RESULT.md)에 있습니다. |
 | RAG-DB 과제 | [공개 RAG-DB 설계서](docs/RAG_DB_DESIGN.md)는 문서 등록과 검색, 근거를 포함한 상담 안내, 시험과 제출물의 순서를 설명합니다. |
-| PostgreSQL·pgvector 실습 | [학습 프로필](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/eff41165f6edf8a0f33c483b0f4456cae619d966/docs/PGVECTOR_RAG.md)은 공개·합성 자료로 실습하는 경로입니다. FastAPI가 PostgreSQL에 문서와 청크를 저장합니다. 문서를 올리고 같은 분류의 합성 접수를 등록한 뒤 안내를 요청해 검색 근거와 인용을 확인합니다. |
+| PostgreSQL·pgvector 실습 | [학습 프로필](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/claude/rag-db-a-plan/docs/PGVECTOR_RAG.md)은 공개·합성 자료로 실습하는 경로입니다. FastAPI가 PostgreSQL에 문서와 청크를 저장합니다. 문서를 올리고 같은 분류의 합성 접수를 등록한 뒤 안내를 요청해 검색 근거와 인용을 확인합니다. [구현 브랜치](https://github.com/ai-agent-orchestrator/legal-security-refactor/tree/claude/rag-db-a-plan)에는 사건 단위 검색과 공개 법령·판례 연동도 있습니다. |
 | 에이전트형 RAG와 B안 | [구현 브랜치](https://github.com/ai-agent-orchestrator/legal-security-refactor/tree/codex/agentic-rag)에 검색·인용 검증, 세션 상태, 요청 제한, 비용 한도, 감사 기록 관련 코드와 테스트가 있습니다. 실행 구성과 [남은 작업 체크리스트](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/codex/agentic-rag/docs/nightcoder/review/REMAINING_WORK.ko.md)도 여기에서 확인할 수 있습니다. |
 | 병합 검수와 참고 소스 | Spring·React의 요청 및 응답 규격, FastAPI 응답 형식, 검색 근거, 비용 정산, 샌드박스 기본 정책을 대조합니다. [참고 소스 목록](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/reference/merge-compatibility/reference-sources/SOURCES.tsv)에 원본 버전과 복제·발췌 구분이 있습니다. 재사용 전에 각 원본의 이용 조건을 확인합니다. |
 

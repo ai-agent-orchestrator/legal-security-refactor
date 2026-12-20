@@ -1,7 +1,5 @@
 [한국어](README.ko.md) · **English**
 
-[Browse the public Plan A code](https://github.com/ai-agent-orchestrator/legal-security-refactor/tree/eff41165f6edf8a0f33c483b0f4456cae619d966) · FastAPI intake, PostgreSQL/pgvector search, and citation checks.
-
 ### Refactor results
 
 | Check item | Before refactor | Plan A · refactor + NemoClaw |
@@ -137,7 +135,7 @@ The document table below records project results. This guide shows where to star
 | --- | --- |
 | Architecture and submission scope | [Architecture summary](ARCHITECTURE_SUMMARY.md) and [final development plan](docs/FINAL_DEVELOPMENT_PLAN.md) describe the React, Spring and FastAPI boundaries, the single-sandbox baseline and the submission checks. Use the [six-layer tuning report](docs/SIX_LAYER_TUNING_RESULT.md) for the changes verified in CI and Docker with a mock model. |
 | RAG-DB assignment | The [public RAG-DB design](docs/RAG_DB_DESIGN.md) describes the workflow from document registration and retrieval to evidence-backed guidance, along with the tests and deliverables. |
-| PostgreSQL and pgvector exercise | [The learning profile](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/eff41165f6edf8a0f33c483b0f4456cae619d966/docs/PGVECTOR_RAG.md) uses public or synthetic data. FastAPI stores documents and chunks in PostgreSQL. Upload a document, register a synthetic intake in the matching category, then request guidance and check the retrieved citations. |
+| PostgreSQL and pgvector exercise | [The learning profile](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/claude/rag-db-a-plan/docs/PGVECTOR_RAG.md) uses public or synthetic data. FastAPI stores documents and chunks in PostgreSQL. Upload a document, register a synthetic intake in the matching category, then request guidance and check the retrieved citations. [The implementation branch](https://github.com/ai-agent-orchestrator/legal-security-refactor/tree/claude/rag-db-a-plan) also carries case-scoped retrieval and the public statute and case-law integration. |
 | Agentic RAG and Plan B | [The implementation branch](https://github.com/ai-agent-orchestrator/legal-security-refactor/tree/codex/agentic-rag) collects integration code and tests for retrieval, citation checks, session state, request limits, budget controls, and audit records. It also retains the reviewed runtime configuration and the [remaining-work checklist](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/codex/agentic-rag/docs/nightcoder/review/REMAINING_WORK.ko.md). |
 | Merge review and reference sources | Check the Spring and React request/response contract, FastAPI response shape, search evidence, budget accounting and default sandbox policy. [The reference source manifest](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/reference/merge-compatibility/reference-sources/SOURCES.tsv) records upstream versions and identifies exact copies and excerpts. Check the source terms before reuse. |
 
