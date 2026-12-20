@@ -55,7 +55,7 @@
 | [legal-ai-intake-system](https://github.com/ai-agent-orchestrator/legal-ai-intake-system/tree/6c0be1a36fe94fe52cadfbe8043020173624253a) `6c0be1a` | React·Spring 화면, 로그인, API 계약 | 패치 하나(`spring_guidance.patch`): FastAPI 호출 클라이언트, admin 스위치, H2 콘솔 줄 삭제, 시험 6개 |
 | [legal-intake-fastapi-lab](https://github.com/ai-agent-orchestrator/legal-intake-fastapi-lab/tree/c351a6511a6a020919702ec5995c1f65c18386bf) `c351a65` | 접수·안내, 정책, 마스킹, 세션 위험, 동시성, 예산, 모델 어댑터 | 패치 하나(`legal_rag.patch`) + 새 파일 3개(`legal_rag.py`, `reference_policy.py`, `legal_ontology.json`). 미러 원본 `policy_core.py`는 손대지 않음 |
 | [langchain-rag-research-agent](https://github.com/ai-agent-orchestrator/langchain-rag-research-agent) | RuleLabeler의 규칙 모양만 참고 | 코드 import 없음 (저장소 결합을 피함) |
-| [ai-security-architecture](https://github.com/ai-agent-orchestrator/ai-security-architecture) | 6 layer 설계 기준 | 어긋난 곳은 md ① 4장, md ③ |
+| 비공개 보안 설계 | 6 layer 설계 기준 | 어긋난 곳은 md ① 4장, md ③ |
 | [spring-ai-privacy-guardrails](https://github.com/ai-agent-orchestrator/spring-ai-privacy-guardrails) | 주민번호 날짜 검사, 카드 Luhn 규칙 **아이디어만** (추천, 아직 안 옮김) | 라이브러리째 넣지 않음: 2.7배 느리고 계좌를 놓치고 의존성이 늘어요 (md ⑤ 1장) |
 | [security-audit-skill](https://github.com/ai-agent-orchestrator/security-audit-skill) `c1c8a8c` | 평가 절차와 검증기 | `/security` 스킬로 연결 |
 | AI-agents-for-cybersecurity, langsmith-multi-agent-nemoclaw | 검색 분기·격리 검증 방식 (원래 계획서와 같음) | 바꾼 것 없음 |
