@@ -16,7 +16,7 @@ Plan A was verified with synthetic regression tests; Plan A+B with engine-integr
 
 ### Security experiment · NemoClaw and 6-layer refactor
 
-We reviewed the six security layers of the original intake service, moved the boundary controls into a NemoClaw/OpenShell sandbox, and measured again. All runs used a mock model (0 real-model calls) in CI.
+We reviewed the six security layers of the original intake service, moved the boundary controls into a NemoClaw/OpenShell sandbox, and measured again. All runs used a mock model (0 real-model calls) in CI. The review and evaluation below summarize the security review done by Claude Opus; details are in the linked `docs/`.
 
 #### Result summary (Plan A)
 
