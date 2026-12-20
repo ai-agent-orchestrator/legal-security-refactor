@@ -11,6 +11,7 @@ Plan A was verified with synthetic regression tests; Plan A+B with engine-integr
 | **What it is** | A client-intake and consultation-prep AI for boutique law firms of 1–5 lawyers. React · Spring · FastAPI run inside one NemoClaw/OpenShell sandbox. It produces checked drafts for a lawyer to review; it never publishes or decides on its own. |
 | **Why a small firm can adopt it** | Client facts are isolated per case and cannot leave the sandbox · every answer carries only verifiable citations · model spend is capped per day and per user · one box with one exposed port, and a static fallback if the AI path is down. |
 | **What is proven** | Plan A: 216 original FastAPI tests, 27 RAG · isolation · tuning tests and 282 Spring tests pass in CI. On the project's synthetic sets, input false positives, attack misses and output false positives fell from 11/40 · 12/30 · 4/4 to 0/40 · 0/30 · 0/4. Plan A+B: the commercial engine passes engine-integration CI. |
+| **How the fit was reviewed** | First-pass review by Codex (6.2 sol, extra high); second pass and refinement by Claude against this repository's test results and docs. Both reached the same conclusion: worth piloting for boutique firms of 1–5 lawyers. This is an engineering review, not a substitute for the gates below. |
 | **What is not proven yet** | Everything above ran on a mock model. Real-model answer quality, real-model load and live OpenShell measurement are still pending. |
 
 ### Security experiment · NemoClaw and 6-layer refactor
