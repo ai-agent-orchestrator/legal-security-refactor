@@ -1,0 +1,21 @@
+name: member-security
+on:
+  push:
+    paths: ['member-security/**', '.github/workflows/member-security.yml']
+  pull_request:
+    paths: ['member-security/**']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: member-security
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build and test with JDK 21
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          sh ./gradlew --no-daemon build

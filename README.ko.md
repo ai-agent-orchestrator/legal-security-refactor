@@ -127,15 +127,13 @@ A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습�
 <!-- docs:start -->
 ## 구현·검증 가이드
 
-아래 문서 진행표에는 프로젝트 결과를 정리했습니다. 현재 공개 설계와 구현 브랜치에 남은 작업을 확인할 때는 다음 경로부터 보세요.
+아래 문서 진행표에는 프로젝트 결과를 정리했습니다. 현재 공개 설계와 여기에 공개한 일부 코드를 확인할 때는 다음 경로부터 보세요.
 
 | 영역 | 문서와 브랜치에서 확인할 내용 |
 | --- | --- |
 | 아키텍처와 제출 범위 | [아키텍처 요약](ARCHITECTURE_SUMMARY.md)과 [최종 개발계획서](docs/FINAL_DEVELOPMENT_PLAN.md)에서 React·Spring·FastAPI의 역할, 단일 샌드박스 실행 기준, 제출 전 확인 항목을 볼 수 있습니다. 모의 모델로 CI와 Docker에서 검증한 변경은 [6 layer 튜닝 결과](docs/SIX_LAYER_TUNING_RESULT.md)에 있습니다. |
 | RAG-DB 과제 | [공개 RAG-DB 설계서](docs/RAG_DB_DESIGN.md)는 문서 등록과 검색, 근거를 포함한 상담 안내, 시험과 제출물의 순서를 설명합니다. |
-| PostgreSQL·pgvector 실습 | [학습 프로필](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/claude/rag-db-a-plan/docs/PGVECTOR_RAG.md)은 공개·합성 자료로 실습하는 경로입니다. FastAPI가 PostgreSQL에 문서와 청크를 저장합니다. 문서를 올리고 같은 분류의 합성 접수를 등록한 뒤 안내를 요청해 검색 근거와 인용을 확인합니다. [구현 브랜치](https://github.com/ai-agent-orchestrator/legal-security-refactor/tree/claude/rag-db-a-plan)에는 사건 단위 검색과 공개 법령·판례 연동도 있습니다. |
-| 에이전트형 RAG와 B안 | [구현 브랜치](https://github.com/ai-agent-orchestrator/legal-security-refactor/tree/codex/agentic-rag)에 검색·인용 검증, 세션 상태, 요청 제한, 비용 한도, 감사 기록 관련 코드와 테스트가 있습니다. 실행 구성과 [남은 작업 체크리스트](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/codex/agentic-rag/docs/nightcoder/review/REMAINING_WORK.ko.md)도 여기에서 확인할 수 있습니다. |
-| 병합 검수와 참고 소스 | Spring·React의 요청 및 응답 규격, FastAPI 응답 형식, 검색 근거, 비용 정산, 샌드박스 기본 정책을 대조합니다. [참고 소스 목록](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/reference/merge-compatibility/reference-sources/SOURCES.tsv)에 원본 버전과 복제·발췌 구분이 있습니다. 재사용 전에 각 원본의 이용 조건을 확인합니다. |
+| 실행되는 코드: 계정과 접근 보안 **(일부 공개)** | [member-security](member-security/README.ko.md)는 혼자서 빌드하고 시험할 수 있습니다. API 기본 차단, 로그인 잠금, 정지한 계정의 토큰 즉시 무효, 내장 계정 없음을 담았습니다. 나머지 서비스는 비공개로 개발합니다. |
 
 구현 브랜치를 `main`에 병합하기 전에 변경분을 독립 검수하고 통합된 상태에서 CI를 다시 실행합니다. 합성 자료와 모의 모델로 단일 샌드박스에서 접수 흐름을 확인합니다. OpenShell 실기동, 실제 모델 품질과 부하, 런타임 분리 구성은 별도 검증 항목입니다.
 
@@ -147,9 +145,9 @@ A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습�
 | 2 | 개발계획서 | [6 layer 튜닝·리팩토링 계획서](docs/SIX_LAYER_TUNING_PLAN.md) | v2 | 2026-12-17 | 6 layer 실측, A안(R1~R8) 개발 계획, OpenShell 한 박스 구성과 검수 기준 |
 | 3 | 개발 결과 | [6 layer 튜닝 A안 개발 결과](docs/SIX_LAYER_TUNING_RESULT.md) | v2 | 2026-12-17 | 계획서 A안(R1~R8)을 개발한 결과. 오탐 11/40→0/40, 누락 12/30→0/30, 출력 오탐 4/4→0/4, 잠금 15분(마지막 사건부터), 감사 JSON, Spring 35초. 고친 파일·시험 결과·넣지 않은 것과 이유 |
 | 4 | 검수 | [보안 검수와 NemoClaw 리팩터링안](docs/SECURITY_REVIEW_AND_REFACTOR.md) | v2 | 2026-12-17 | 과제 보안 검수 결과(차단 결함 4개 포함), 6 layer 장단점, NemoClaw 리팩터링안과 최종안, 판단 근거, 항목별로 어떻게 고쳤는지(파일·커밋), 고정 admin 계정 수정 |
-| 5 | 보안 평가 | [security-audit 평가와 가드레일 추천](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) | 2026-12-16 | security-audit-skill 기준 평가 결과, spring-ai-privacy-guardrails에서 더하거나 바꿀 것 추천, 검수 문서 수정 제안, /security 스킬 실용성 평가 |
+| 5 | 보안 평가 | [security-audit 평가와 가드레일 추천](docs/SECURITY_AUDIT_AND_GUARDRAILS_REVIEW.md) | v1 | 2026-12-16 | security-audit-skill 기준 평가 결과, spring-ai-privacy-guardrails에서 더하거나 바꿀 것 추천, 검수 문서 수정 제안, /security 스킬 실용성 평가 |
 | 6 | 발표자료 | [보안 문제 세 가지 발표자료](docs/SECURITY_THREE_PROBLEMS_PRESENTATION.md) | v2 | 2026-12-17 | 간접 프롬프트 인젝션, 샌드박스 외부 송신·읽기 전용, 사용자 간 데이터 격리를 문제 → 원리 → 우리 설계 → 해결 → 증거 순으로 정리하고 검증 질문에 답함 |
-| 7 | 공부자료 | [AI 보안 스터디 가이드](docs/SECURITY_STUDY_GUIDE.md) | [v1](https://github.com/ai-agent-orchestrator/legal-security-refactor/blob/e52df34/docs/SECURITY_STUDY_GUIDE.md) | 2026-12-16 | 강사 시점 공부 노트. 재설계 보안 흐름도(간단한 한 장, 전체, 부분 확대), 리팩토링 이유와 방법 요약표, 항목별 자세한 설명 |
+| 7 | 공부자료 | [AI 보안 스터디 가이드](docs/SECURITY_STUDY_GUIDE.md) | v1 | 2026-12-16 | 강사 시점 공부 노트. 재설계 보안 흐름도(간단한 한 장, 전체, 부분 확대), 리팩토링 이유와 방법 요약표, 항목별 자세한 설명 |
 | 8 | 개발 환경 점검 | [로컬 구동 검증](docs/LOCAL_ENVIRONMENT_CHECK.md) | v2 | 2026-12-17 | night/legal-1217을 Windows에서 Docker 없이 FastAPI·Spring·화면까지 띄워 확인. 자동 시험 결과, 미확인 항목, 실행 명령 |
 | 9 | 진행 현황 | [남은 작업 현황](docs/REMAINING_WORK.md) | v2 | 2026-12-17 | A안 완료 항목과 OpenShell 실측 등 남은 검증 작업 |
 | 10 | 초기 환경 셋업 | [초기환경셋업.md](docs/초기환경셋업.md) | v2 | 2026-12-17 | Windows PowerShell에서 WSL 2·Ubuntu 설치, Docker Desktop 다운로드 및 연동, NVIDIA NemoClaw 설치, OpenShell과 A+B안 평가 환경 확인 |
