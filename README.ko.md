@@ -4,7 +4,7 @@
 
 ![대한민국 특허 출원 4건: 촬영 문서 연결, 개인정보 격리 저장, 전문가 조율형 생성 잠금, AI 동시성·예산 통제](assets/penguincoach-patent-portfolio.ko.png)
 
-> <sub><strong>Notice.</strong> 본 자료에 포함된 시스템 아키텍처 및 기술 사상은 오승희가 독자적으로 설계·구현한 지식재산으로, 대한민국 특허청에 **총 5건+**을 출원했습니다. 위 카드에는 대표 출원 4건을 표시했습니다. 관련 법령에서 허용하는 경우를 제외하고, 복제·인용 또는 상업적·교육적 활용 전에는 서면 동의를 받아주시기 바랍니다.<br>© 2026 오승희. All Rights Reserved. | (KR Patent Applications Pending)</sub>
+> <sub><strong>Notice.</strong> 본 자료에 포함된 시스템 아키텍처 및 기술 사상은 작성자가 독자적으로 설계·구현한 지식재산으로, 대한민국 특허청에 총 5건+ 출원을 완료했습니다. 위 카드에는 대표 출원 4건을 표시했습니다. 관련 법령에서 허용하는 경우를 제외하고, 복제·인용 또는 상업적·교육적 활용 전에는 서면 동의를 받아주시기 바랍니다.<br>© 2026. All Rights Reserved. | (KR Patent Applications Pending)</sub>
 
 ## A안과 A+B안 · security-audit 비교 평가표
 
