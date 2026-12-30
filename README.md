@@ -1,5 +1,9 @@
 [한국어](README.ko.md) · **English**
 
+### Patent Portfolio
+
+![Four pending Korean patent applications: document linking, isolated personal data storage, expert-controlled generation locking, and AI concurrency and budget control](assets/penguincoach-patent-portfolio.en.png)
+
 ### Refactor results
 
 | Check item | Before refactor | Plan A · refactor + NemoClaw |

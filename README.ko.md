@@ -1,5 +1,9 @@
 **한국어** · [English](README.md)
 
+### 특허 포트폴리오
+
+![대한민국 특허 출원 4건: 촬영 문서 연결, 개인정보 격리 저장, 전문가 조율형 생성 잠금, AI 동시성·예산 통제](assets/penguincoach-patent-portfolio.ko.png)
+
 ## A안과 A+B안 · security-audit 비교 평가표
 
 A안은 합성 회귀 시험으로, A+B안은 엔진 통합 CI로 검증했습니다. 실제 OpenShell 운영 환경과 실제 모델의 성능은 실측 대기입니다.
