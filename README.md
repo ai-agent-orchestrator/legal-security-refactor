@@ -1,8 +1,8 @@
 [한국어](README.ko.md) · **English**
 
-### Patent Portfolio
+😎🥰🤩  Patent Portfolio
+<img width="1800" height="1310" alt="PenguinCoach_IP_Portfolio_2026_EN" src="https://github.com/user-attachments/assets/615d7ed9-01fd-43c9-85de-91f61964bdd4" />
 
-![Four pending Korean patent applications: document linking, isolated personal data storage, expert-controlled generation locking, and AI concurrency and budget control](assets/penguincoach-patent-portfolio.en.png)
 
 > <sub><strong>Notice.</strong> The system architectures and technical concepts described here were independently designed and implemented by the author. 5+ Korean patent applications have been filed. The card highlights four applications. Please obtain prior written consent before copying, quotation, or commercial or educational use, subject to applicable law.<br>© 2026. All Rights Reserved. | (KR Patent Applications Pending)</sub>
 
