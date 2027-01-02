@@ -1,6 +1,6 @@
 [한국어](README.ko.md) · **English**
 
-😎🥰🤩  [Patent Portfolio (PDF)](https://github.com/ai-agent-orchestrator/ai-agent-orchestrator/blob/main/assets/IP_Portfolio_Dark.pdf)
+😎🥰🤩
 
 
 
